@@ -1,0 +1,138 @@
+/* Cinnamon 0.6.5 · estabilidad, cámara, imagen y pinceles */
+.fps-static {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border: 1px solid #33343c;
+  border-radius: 5px;
+  background: #1e1f25;
+  color: #b9bac3;
+  font: 9px var(--mono);
+  white-space: nowrap;
+}
+.timeline-toggle-btn { display: none !important; }
+@media (orientation: landscape) {
+  .timeline-toggle-btn { display: grid !important; }
+}
+body.timeline-hidden .timeline { display: none !important; }
+body.timeline-hidden .editor-column { min-height: 0; }
+body.timeline-hidden .stage-wrap { min-height: 0; }
+
+.onion-settings { border-color: #3d3f4a; }
+.onion-color-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 9px;
+  padding: 9px 2px 2px;
+  border-top: 1px solid #30313a;
+}
+.onion-color-row label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #c7c6ce;
+  font-size: 9px;
+}
+.onion-color-row input[type="color"] {
+  width: 42px;
+  height: 26px;
+  padding: 1px;
+  border: 1px solid #484953;
+  border-radius: 5px;
+  background: #202127;
+  cursor: pointer;
+}
+.onion-color-row.disabled { opacity: .45; pointer-events: none; }
+
+.clip-camera-controls {
+  margin-top: 12px;
+  padding: 11px;
+  border: 1px solid #3a3b45;
+  border-radius: 8px;
+  background: #202127;
+}
+.clip-camera-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.clip-camera-heading strong { color: #e8e7ec; font-size: 10px; }
+.clip-camera-heading span { color: #8c8d98; font-size: 8px; }
+.clip-camera-controls .clip-setting-field { margin: 8px 0; }
+.clip-camera-controls input[type="range"] { width: 100%; }
+
+.preset-mark.calligraphy-mark { transform: rotate(18deg); font-style: italic; }
+.preset-mark.crayon-mark { transform: rotate(-13deg); }
+.preset-mark.airbrush-mark { font-size: 20px; opacity: .8; }
+.preset-mark.technical-mark { font-weight: 700; letter-spacing: -2px; }
+
+.camera-active #backgroundCanvas,
+.camera-active #referenceCanvas,
+.camera-active #onionCanvas,
+.camera-active #sublayerBelowCanvas,
+.camera-active #sublayerAboveCanvas { visibility: hidden; }
+
+.timeline-clip-block.camera { background: linear-gradient(135deg, #4b3b62, #342a48); border-color: #8b72b8; }
+.clip-layer-card.camera .clip-layer-icon { color: #c3a6f2; }
+.clip-type-symbol.camera-symbol { color: #c3a6f2; }
+
+.image-placement-modal {
+  width: min(660px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  padding: 18px 20px;
+  border: 1px solid #3b3c45;
+  border-radius: 13px;
+  background: #1b1c22;
+  box-shadow: 0 20px 80px #0009;
+}
+.image-placement-hint { margin: 0 0 10px; color: #9b9ca6; font-size: 9px; line-height: 1.5; }
+.image-placement-viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid #4a4b55;
+  border-radius: 8px;
+  background:
+    linear-gradient(45deg, #2a2b32 25%, transparent 25%),
+    linear-gradient(-45deg, #2a2b32 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #2a2b32 75%),
+    linear-gradient(-45deg, transparent 75%, #2a2b32 75%);
+  background-size: 18px 18px;
+  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+  touch-action: none;
+}
+.image-placement-viewport canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.image-placement-viewport canvas:active { cursor: grabbing; }
+.image-placement-corner {
+  position: absolute;
+  right: 5px;
+  bottom: 3px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid #f4a18b;
+  border-radius: 5px;
+  background: #2f2624e6;
+  color: #f7b39f;
+  font-size: 14px;
+  cursor: nwse-resize;
+  user-select: none;
+}
+.image-placement-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+.image-placement-controls .modal-slider-row { margin: 10px 0; }
+.image-placement-controls .clip-setting-field { margin: 8px 0; }
+@media (max-width: 620px) {
+  .image-placement-controls { grid-template-columns: 1fr; }
+  .image-placement-modal { padding: 14px; }
+}
+@media (orientation: portrait) {
+  body.timeline-hidden .timeline { display: flex !important; }
+}
