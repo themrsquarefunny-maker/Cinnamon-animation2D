@@ -1,6 +1,6 @@
 {
   "appId": "com.lig.animation2d",
-  "appName": "Lig Animación 2D",
+  "appName": "Cinnamon-animation2D",
   "webDir": "dist",
   "android": {
     "backgroundColor": "#111216"
