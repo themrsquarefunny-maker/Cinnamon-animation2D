@@ -70,6 +70,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let resourceGroups = [];
   let activeResourceGroupId = 'all';
   let selectedStretchFrames = new Set();
+  let lastFrameAnchor = 0;
+  let frameClipboard = null;
+  let paletteEditMode = false;
   let motionEditorFrame = 0;
   let motionTransformDraft = null;
   let frameTransformState = null;
@@ -1111,11 +1114,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     octx.clearRect(0, 0, W, H);
     if (!onionOn || frames.length < 2) return;
     const neighborCount = betaPreferences.onionEnabled ? betaPreferences.onionFrames : 1;
-    const baseAlpha = betaPreferences.onionEnabled ? betaPreferences.onionOpacity / 100 : 18;
+    const baseAlpha = betaPreferences.onionEnabled ? betaPreferences.onionOpacity / 100 : 0.18;
     for (let distance = neighborCount; distance >= 1; distance -= 1) {
       const previous = frames[current - distance];
       const next = frames[current + distance];
-      const alpha = (baseAlpha / 100) / distance;
+      const alpha = baseAlpha / distance;
       if (previous) {
         octx.save();
         octx.globalAlpha = alpha;
@@ -1189,6 +1192,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     undoStack = [];
     redoStack = [];
     selectedStretchFrames.clear();
+    lastFrameAnchor = 0;
     activeStretchBarFrame = null;
     inlineStretchHistoryKey = '';
   }
@@ -1220,9 +1224,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#clipsTrack').hidden = timelineMode !== 'clips';
     $('#framesRow').hidden = timelineMode === 'clips';
     $('#clipViewBackBtn').hidden = timelineMode !== 'frames';
-    ['addFrameBtn', 'duplicateFrameBtn', 'deleteFrameBtn', 'onionToggle'].forEach((id) => {
+    ['addFrameBtn', 'duplicateFrameBtn', 'deleteFrameBtn', 'onionToggle', 'frameActionsBtn'].forEach((id) => {
       $(`#${id}`).hidden = timelineMode !== 'frames';
     });
+    if (timelineMode !== 'frames' || $('#frameActionsMenu').hidden === false) setFrameActionsMenu(false);
+    syncFrameSelectionUI();
     $('#timeline').classList.toggle('frame-editor-mode', timelineMode === 'frames');
     $('#timeline').classList.toggle('clip-editor-mode', timelineMode === 'clips');
     $('#timelineTimeControl').hidden = timelineMode !== 'clips';
@@ -2410,7 +2416,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         if (event.pointerType === 'mouse') return;
         frameHoldTimer = setTimeout(() => {
           frameHoldTriggered = true;
-          selectFrame(index, { multi: true });
+          selectFrame(index, { toggle: true });
         }, 460);
       });
       cell.addEventListener('pointerup', () => clearTimeout(frameHoldTimer));
@@ -2432,7 +2438,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
           return;
         }
         if (activeStretchBarFrame !== null && activeStretchBarFrame !== index) activeStretchBarFrame = null;
-        selectFrame(index, { shiftKey: event.shiftKey });
+        selectFrame(index, { range: event.shiftKey });
       });
       framesRow.appendChild(cell);
     });
@@ -2467,17 +2473,29 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (!$('#sublayersModal').hidden) renderKeyframeEditor();
     }
     updateFrameEditorControls();
+    syncFrameSelectionUI();
   }
 
   function selectFrame(index, options = {}) {
     const clip = activeClip();
     const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
     current = Math.max(0, Math.min(frames.length - 1, index));
-    if ((options.shiftKey || options.multi) && selectedStretchFrames.size > 0) {
-      if (selectedStretchFrames.has(current) && selectedStretchFrames.size > 1) selectedStretchFrames.delete(current);
+    const hasSelection = selectedStretchFrames.size > 0;
+    if (options.toggle) {
+      if (!hasSelection) selectedStretchFrames = new Set([current]);
+      else if (selectedStretchFrames.has(current) && selectedStretchFrames.size > 1) selectedStretchFrames.delete(current);
       else selectedStretchFrames.add(current);
+      lastFrameAnchor = current;
+    } else if (options.range) {
+      const anchor = hasSelection ? Math.max(0, Math.min(frames.length - 1, lastFrameAnchor)) : current;
+      const from = Math.min(anchor, current);
+      const to = Math.max(anchor, current);
+      const range = new Set();
+      for (let frame = from; frame <= to; frame += 1) range.add(frame);
+      selectedStretchFrames = range;
     } else {
       selectedStretchFrames = new Set([current]);
+      lastFrameAnchor = current;
     }
     if (layer) layer.current = current;
     syncFramePlaybackPosition();
@@ -2487,6 +2505,256 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     syncFrameData();
     renderKeyframeEditor();
     persist();
+  }
+  function frameSelectionIndexes() {
+    const valid = [...selectedStretchFrames]
+      .filter((index) => Number.isInteger(index) && index >= 0 && index < frames.length)
+      .sort((a, b) => a - b);
+    return valid.length ? valid : [Math.max(0, Math.min(current, Math.max(0, frames.length - 1)))];
+  }
+  function editableTimelineLayer() {
+    const clip = activeClip();
+    return timelineMode === 'frames' && isEditableClip(clip) ? activeSublayer(clip) : null;
+  }
+  function syncFrameSelectionUI() {
+    const bar = $('#frameSelectionBar');
+    if (!bar) return;
+    const selected = frameSelectionIndexes();
+    const multiple = selected.length > 1 && Boolean(editableTimelineLayer());
+    bar.hidden = !multiple;
+    const count = $('#frameSelectionCount');
+    if (count) count.textContent = String(selected.length);
+    const clipboardReady = Boolean(frameClipboard?.frames?.length);
+    [$('#framePasteBtn'), $('#framePasteMenuBtn')].forEach((button) => { if (button) button.disabled = !clipboardReady; });
+    const reachedLimit = frames.length >= MAX_DRAWING_FRAMES;
+    [$('#frameDuplicateSelectionBtn'), $('#frameDuplicateMenuBtn')].forEach((button) => { if (button) button.disabled = reachedLimit; });
+    const cannotDeleteAll = selected.length >= frames.length;
+    [$('#frameDeleteSelectionBtn'), $('#frameDeleteMenuBtn')].forEach((button) => { if (button) button.disabled = cannotDeleteAll; });
+    const menu = $('#frameActionsMenu');
+    if (menu && !menu.hidden) {
+      $('#frameSelectAllBtn').disabled = !editableTimelineLayer();
+      $('#frameCopyMenuBtn').disabled = !editableTimelineLayer();
+      $('#frameCutMenuBtn').disabled = !editableTimelineLayer() || cannotDeleteAll;
+    }
+  }
+  function setFrameActionsMenu(open) {
+    const menu = $('#frameActionsMenu');
+    const button = $('#frameActionsBtn');
+    if (!menu || !button) return;
+    menu.hidden = !open;
+    button.setAttribute('aria-expanded', String(Boolean(open)));
+    if (!open) return;
+    // El menú se muestra fuera del carrusel de controles para no quedar recortado.
+    const rect = button.getBoundingClientRect();
+    const width = menu.offsetWidth || 232;
+    const height = menu.offsetHeight || 250;
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+    const below = rect.bottom + 7;
+    const top = below + height > window.innerHeight - 8
+      ? Math.max(8, rect.top - height - 7) : below;
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+    syncFrameSelectionUI();
+  }
+  function scaleCanvasToProject(source) {
+    if (!source) return blankFrame();
+    if (!source.width || !source.height) return makeCanvas();
+    const target = makeCanvas();
+    const scale = Math.min(W / source.width, H / source.height);
+    const width = Math.max(1, Math.round(source.width * scale));
+    const height = Math.max(1, Math.round(source.height * scale));
+    target.getContext('2d').drawImage(source, Math.round((W - width) / 2), Math.round((H - height) / 2), width, height);
+    return target;
+  }
+  function keyframeTransformAt(layer, index) {
+    const keyframe = (layer?.keyframes || []).find((entry) => entry.frame === index);
+    return keyframe ? normalizedTransform(keyframe) : null;
+  }
+  function insertFramesAt(position, items) {
+    const clip = activeClip();
+    const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    const durations = layer ? getSublayerDurations(clip, layer) : frames.map(() => 1);
+    const start = Math.max(0, Math.min(frames.length, position));
+    items.forEach((item, offset) => {
+      frames.splice(start + offset, 0, item.canvas);
+      durations.splice(start + offset, 0, Math.max(1, Math.round(Number(item.exposure) || 1)));
+    });
+    if (layer) {
+      const shift = items.length;
+      const moved = (layer.keyframes || []).map((keyframe) => ({
+        ...keyframe,
+        frame: keyframe.frame >= start ? keyframe.frame + shift : keyframe.frame,
+      }));
+      items.forEach((item, offset) => {
+        if (item.transform) moved.push({ frame: start + offset, ...item.transform });
+      });
+      layer.keyframes = moved.sort((a, b) => a.frame - b.frame);
+      setSublayerFrames(clip, layer, frames.map(frameData));
+      setSublayerDurations(clip, layer, durations);
+      clip.duration = Math.max(Number(clip.duration) || 0, clipTimelineDuration(clip));
+      syncClipTimeSeconds(clip);
+    }
+    return { first: start, last: start + items.length - 1 };
+  }
+  function pushFrameClipboard(indexes) {
+    const clip = activeClip();
+    const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    if (!layer) return 0;
+    const durations = getSublayerDurations(clip, layer);
+    const items = indexes
+      .filter((index) => index >= 0 && index < frames.length)
+      .map((index) => ({
+        canvas: cloneSingleCanvas(frames[index]),
+        exposure: Math.max(1, Math.round(durations[index] || 1)),
+        transform: keyframeTransformAt(layer, index),
+      }));
+    if (!items.length) return 0;
+    frameClipboard = { frames: items, fps, width: W, height: H, copiedAt: Date.now() };
+    syncFrameSelectionUI();
+    return items.length;
+  }
+  function copySelectedFrames() {
+    if (!editableTimelineLayer()) return notify('Abre primero un clip de animación o referencia');
+    const count = pushFrameClipboard(frameSelectionIndexes());
+    if (!count) return notify('No hay fotogramas para copiar');
+    notify(`${count} fotograma${count === 1 ? '' : 's'} copiado${count === 1 ? '' : 's'}`);
+    return count;
+  }
+  function cutSelectedFrames() {
+    if (!editableTimelineLayer()) return notify('Abre primero un clip de animación o referencia');
+    const selected = frameSelectionIndexes();
+    if (selected.length >= frames.length) return notify('Debe quedar al menos un fotograma');
+    const count = pushFrameClipboard(selected);
+    if (!count) return notify('No hay fotogramas para cortar');
+    deleteSelectedFrames({ silent: true });
+    notify(`${count} fotograma${count === 1 ? '' : 's'} cortado${count === 1 ? '' : 's'}`);
+    return count;
+  }
+  function pasteFrames() {
+    const clip = activeClip();
+    const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    if (!layer) return notify('Abre primero un clip de animación o referencia');
+    if (!frameClipboard?.frames?.length) return notify('Copia o corta fotogramas primero');
+    const durations = getSublayerDurations(clip, layer);
+    let remainingBudget = clipFrameBudget(clip) - durations.reduce((sum, value) => sum + value, 0);
+    let remainingSlots = MAX_DRAWING_FRAMES - frames.length;
+    const accepted = [];
+    for (const entry of frameClipboard.frames) {
+      if (remainingSlots < 1 || remainingBudget < 1) break;
+      const exposure = Math.max(1, Math.min(120, Math.round(Number(entry.exposure) || 1), Math.floor(remainingBudget)));
+      if (exposure < 1) break;
+      remainingBudget -= exposure;
+      remainingSlots -= 1;
+      accepted.push({ entry, exposure });
+    }
+    if (!accepted.length) return notify('El clip ya alcanzó su límite de fotogramas');
+    const items = accepted.map(({ entry, exposure }) => ({
+      canvas: scaleCanvasToProject(entry.canvas),
+      exposure,
+      transform: entry.transform,
+    }));
+    pushHistory(true);
+    const result = insertFramesAt(current + 1, items);
+    current = result.first;
+    selectedStretchFrames = new Set(items.map((_, offset) => result.first + offset));
+    lastFrameAnchor = result.first;
+    activeStretchBarFrame = null;
+    keyframeDraft = null;
+    keyframeDraftKey = '';
+    syncFramePlaybackPosition();
+    drawMain();
+    syncFrameData();
+    renderClips();
+    persist();
+    notify(items.length < accepted.length || items.length < frameClipboard.frames.length
+      ? `${items.length} fotograma${items.length === 1 ? '' : 's'} pegado${items.length === 1 ? '' : 's'}; el resto no cabía en el clip`
+      : `${items.length} fotograma${items.length === 1 ? '' : 's'} pegado${items.length === 1 ? '' : 's'}`);
+    return items.length;
+  }
+  function duplicateSelectedFrames() {
+    const clip = activeClip();
+    const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    if (!layer) return notify('Abre primero un clip de animación o referencia');
+    const selected = frameSelectionIndexes();
+    const durations = getSublayerDurations(clip, layer);
+    let remainingBudget = clipFrameBudget(clip) - durations.reduce((sum, value) => sum + value, 0);
+    let remainingSlots = MAX_DRAWING_FRAMES - frames.length;
+    const items = [];
+    for (const index of selected) {
+      if (remainingSlots < 1 || remainingBudget < 1) break;
+      const exposure = Math.max(1, Math.min(120, Math.round(durations[index] || 1), Math.floor(remainingBudget)));
+      if (exposure < 1) break;
+      remainingBudget -= exposure;
+      remainingSlots -= 1;
+      items.push({ canvas: cloneSingleCanvas(frames[index]), exposure, transform: keyframeTransformAt(layer, index) });
+    }
+    if (!items.length) return notify('El clip ya alcanzó su límite de fotogramas');
+    pushHistory(true);
+    const result = insertFramesAt(Math.min(selected[selected.length - 1] + 1, frames.length), items);
+    current = result.first;
+    selectedStretchFrames = new Set(items.map((_, offset) => result.first + offset));
+    lastFrameAnchor = result.first;
+    activeStretchBarFrame = null;
+    keyframeDraft = null;
+    keyframeDraftKey = '';
+    syncFramePlaybackPosition();
+    drawMain();
+    syncFrameData();
+    renderClips();
+    persist();
+    notify(`${items.length} fotograma${items.length === 1 ? '' : 's'} duplicado${items.length === 1 ? '' : 's'}`);
+    return items.length;
+  }
+  function deleteSelectedFrames(options = {}) {
+    const clip = activeClip();
+    const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    const selected = frameSelectionIndexes();
+    if (selected.length >= frames.length) return notify('Debe quedar al menos un fotograma');
+    const durations = layer ? getSublayerDurations(clip, layer) : frames.map(() => 1);
+    pushHistory(true);
+    const removed = new Set(selected);
+    [...selected].sort((a, b) => b - a).forEach((index) => {
+      frames.splice(index, 1);
+      durations.splice(index, 1);
+    });
+    const nextIndex = Math.max(0, Math.min(selected[0], frames.length - 1));
+    if (layer) {
+      layer.keyframes = (layer.keyframes || [])
+        .filter((keyframe) => !removed.has(keyframe.frame))
+        .map((keyframe) => ({
+          ...keyframe,
+          frame: keyframe.frame - selected.filter((index) => index < keyframe.frame).length,
+        }));
+      setSublayerFrames(clip, layer, frames.map(frameData));
+      setSublayerDurations(clip, layer, durations);
+      clip.duration = Math.max(1, Math.min(Number(clip.duration) || 1, Math.max(1, clipTimelineDuration(clip))));
+      syncClipTimeSeconds(clip);
+    }
+    current = nextIndex;
+    selectedStretchFrames = new Set([current]);
+    lastFrameAnchor = current;
+    activeStretchBarFrame = null;
+    keyframeDraft = null;
+    keyframeDraftKey = '';
+    syncFramePlaybackPosition();
+    drawMain();
+    syncFrameData();
+    renderClips();
+    persist();
+    if (!options.silent) notify(`${selected.length} fotograma${selected.length === 1 ? '' : 's'} eliminado${selected.length === 1 ? '' : 's'}`);
+    return selected.length;
+  }
+  function selectAllFrames() {
+    if (!editableTimelineLayer()) return notify('Abre primero un clip de animación o referencia');
+    selectedStretchFrames = new Set(frames.map((_, index) => index));
+    lastFrameAnchor = 0;
+    syncFrameData();
+    notify(`${frames.length} fotograma${frames.length === 1 ? '' : 's'} seleccionado${frames.length === 1 ? '' : 's'}`);
+  }
+  function clearFrameSelection() {
+    selectedStretchFrames = new Set([current]);
+    lastFrameAnchor = current;
+    syncFrameData();
   }
   function refreshStretchFrameSelectionLabel() {
     const selected = [...selectedStretchFrames].sort((a, b) => a - b);
@@ -3435,7 +3703,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   function openColorPicker() {
     colorBeforePicker = color;
+    paletteEditMode = false;
     setColorTab('picker');
+    renderSavedColorPalette();
     $('#colorModal').hidden = false;
     $('#hexInput').value = color.toUpperCase();
     drawSaturationValue();
@@ -3460,18 +3730,49 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     });
   }
   let savedColorPalette = [];
+  function persistSavedColorPalette() {
+    try { localStorage.setItem('cinnamon-color-palette-v1', JSON.stringify(savedColorPalette)); } catch (error) { /* optional convenience */ }
+  }
+  function removeSavedPaletteColor(value) {
+    savedColorPalette = savedColorPalette.filter((item) => item !== value);
+    persistSavedColorPalette();
+    renderSavedColorPalette();
+    notify('Color quitado de Mi paleta');
+  }
   function renderSavedColorPalette() {
     const container = $('#savedColorPalette');
     container.replaceChildren();
+    container.classList.toggle('editing', paletteEditMode);
     savedColorPalette.forEach((value) => {
       const swatch = document.createElement('button');
       swatch.type = 'button';
+      swatch.dataset.color = value;
       swatch.style.setProperty('--swatch', value);
-      swatch.title = value.toUpperCase();
-      swatch.setAttribute('aria-label', `Seleccionar ${value.toUpperCase()}`);
-      swatch.addEventListener('click', () => updateColor(value, true));
+      swatch.title = paletteEditMode ? `Quitar ${value.toUpperCase()}` : value.toUpperCase();
+      swatch.setAttribute('aria-label', paletteEditMode ? `Quitar ${value.toUpperCase()} de Mi paleta` : `Seleccionar ${value.toUpperCase()}`);
+      swatch.addEventListener('click', () => {
+        if (paletteEditMode) removeSavedPaletteColor(value);
+        else updateColor(value, true);
+      });
       container.appendChild(swatch);
     });
+    syncPaletteEditMode();
+  }
+  function setPaletteEditMode(active) {
+    paletteEditMode = Boolean(active) && savedColorPalette.length > 0;
+    renderSavedColorPalette();
+    if (paletteEditMode) notify('Toca un color para quitarlo de Mi paleta');
+  }
+  function syncPaletteEditMode() {
+    const button = $('#editSavedPalette');
+    const hint = $('#paletteEditHint');
+    if (!button) return;
+    if (!savedColorPalette.length) paletteEditMode = false;
+    button.textContent = paletteEditMode ? 'Listo' : 'Editar';
+    button.setAttribute('aria-pressed', String(paletteEditMode));
+    button.disabled = savedColorPalette.length === 0;
+    $('#savedColorPalette')?.classList.toggle('editing', paletteEditMode);
+    if (hint) hint.hidden = !paletteEditMode;
   }
   function setColorTab(tab) {
     const modal = $('#colorModal');
@@ -3485,19 +3786,19 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   document.querySelectorAll('.color-tab').forEach((button) => button.addEventListener('click', () => setColorTab(button.dataset.colorTab)));
   $('#saveColorToPalette').addEventListener('click', () => {
     savedColorPalette = [color, ...savedColorPalette.filter((value) => value !== color)].slice(0, 24);
-    try { localStorage.setItem('cinnamon-color-palette-v1', JSON.stringify(savedColorPalette)); } catch (error) { /* optional convenience */ }
+    persistSavedColorPalette();
     renderSavedColorPalette();
     setColorTab('palette');
     notify('Color guardado en Mi paleta');
   });
+  $('#editSavedPalette').addEventListener('click', () => setPaletteEditMode(!paletteEditMode));
   $('#savedColorPalette').addEventListener('contextmenu', (event) => {
     const swatch = event.target.closest('button');
     if (!swatch) return;
     event.preventDefault();
-    const value = getComputedStyle(swatch).getPropertyValue('--swatch').trim();
-    savedColorPalette = savedColorPalette.filter((item) => item !== value);
-    try { localStorage.setItem('cinnamon-color-palette-v1', JSON.stringify(savedColorPalette)); } catch (error) { /* optional convenience */ }
-    renderSavedColorPalette();
+    event.stopPropagation();
+    const value = swatch.dataset.color || getComputedStyle(swatch).getPropertyValue('--swatch').trim();
+    if (value) removeSavedPaletteColor(value);
   });
   $('#colorSwatch').addEventListener('click', openColorPicker);
   $('#colorPicker').addEventListener('input', (event) => updateColor(event.target.value, true));
@@ -3617,6 +3918,32 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     persist();
     notify('Fotograma eliminado');
   });
+
+  $('#frameActionsBtn').addEventListener('click', (event) => {
+    event.stopPropagation();
+    setFrameActionsMenu($('#frameActionsMenu').hidden);
+  });
+  $('#frameActionsMenu').addEventListener('click', (event) => {
+    const action = event.target.closest('button');
+    if (!action) return;
+    setFrameActionsMenu(false);
+  });
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest('.frame-actions-wrap')) setFrameActionsMenu(false);
+  });
+  $('#frameSelectAllBtn').addEventListener('click', selectAllFrames);
+  $('#frameSelectAllBarBtn').addEventListener('click', selectAllFrames);
+  $('#frameCopyBtn').addEventListener('click', copySelectedFrames);
+  $('#frameCopyMenuBtn').addEventListener('click', copySelectedFrames);
+  $('#frameCutBtn').addEventListener('click', cutSelectedFrames);
+  $('#frameCutMenuBtn').addEventListener('click', cutSelectedFrames);
+  $('#framePasteBtn').addEventListener('click', pasteFrames);
+  $('#framePasteMenuBtn').addEventListener('click', pasteFrames);
+  $('#frameDuplicateSelectionBtn').addEventListener('click', duplicateSelectedFrames);
+  $('#frameDuplicateMenuBtn').addEventListener('click', duplicateSelectedFrames);
+  $('#frameDeleteSelectionBtn').addEventListener('click', () => deleteSelectedFrames());
+  $('#frameDeleteMenuBtn').addEventListener('click', () => deleteSelectedFrames());
+  $('#frameSelectionCloseBtn').addEventListener('click', clearFrameSelection);
 
   $('#clipsTool').addEventListener('click', openClips);
   $('#clipsMenuBtn').addEventListener('click', openClips);
@@ -4899,6 +5226,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (!frames.length) frames = [blankFrame()];
       current = Math.max(0, Math.min(Number(layer.current ?? loadedClip.current) || 0, frames.length - 1));
     }
+    lastFrameAnchor = current;
+    selectedStretchFrames = new Set([current]);
     const loadedLayer = isEditableClip(loadedClip) ? activeSublayer(loadedClip) : null;
     framePlaybackCursor = loadedLayer ? sublayerFrameStartTime(loadedClip, loadedLayer, current) : current;
     globalPlaybackFrame = (Number(loadedClip?.start) || 0) + (loadedClip?.type === 'animation' ? framePlaybackCursor : 0);
@@ -4955,9 +5284,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       return;
     }
     persist();
+    setProjectCanvasSize(width, height);
     const record = newProjectRecord(name, [blankFrame()], createProjectFps);
-    record.width = width;
-    record.height = height;
     projects.push(record);
     closeCreateProject();
     await activateProject(record.id);
@@ -5046,6 +5374,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     notify('Proyecto renombrado');
   }
   $('#renameBtn').addEventListener('click', () => renameProject(activeProjectId));
+  $('#renameActiveProjectBtn').addEventListener('click', () => renameProject(activeProjectId));
 
   $('#importProjectBtn').addEventListener('click', () => $('#projectFileInput').click());
   $('#projectFileInput').addEventListener('change', async (event) => {
@@ -5121,7 +5450,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const savedGlobalSeconds = Number(state.globalPlaybackSeconds);
     globalPlaybackFrame = Number.isFinite(savedGlobalSeconds) ? savedGlobalSeconds * fps
       : Number.isFinite(Number(state.globalPlaybackFrame)) ? Number(state.globalPlaybackFrame) : globalPlaybackFrame;
-    selectedStretchFrames = new Set(state.selectedStretchFrames || []);
+    selectedStretchFrames = new Set(state.selectedStretchFrames || [current]);
+    lastFrameAnchor = current;
     if (layer) {
       setSublayerFrames(clip, layer, frames.map(frameData));
       if (Array.isArray(state.frameDurationSeconds)) setSublayerDurationsFromSeconds(clip, layer, state.frameDurationSeconds, fps);
@@ -5479,6 +5809,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       $('#resourcesModal').hidden = true;
       $('#shapeMenu').hidden = true;
       $('#exportMenu').hidden = true;
+      setFrameActionsMenu(false);
       if (activeStretchBarFrame !== null) {
         activeStretchBarFrame = null;
         syncFrameData();
@@ -5500,6 +5831,24 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       openProjects();
       return;
     }
+    if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+      const command = event.key.toLowerCase();
+      if (timelineMode === 'frames' && ['c', 'x', 'v', 'd', 'a'].includes(command)) {
+        event.preventDefault();
+        if (command === 'c') copySelectedFrames();
+        else if (command === 'x') cutSelectedFrames();
+        else if (command === 'v') pasteFrames();
+        else if (command === 'd') duplicateSelectedFrames();
+        else selectAllFrames();
+        return;
+      }
+    }
+    if (timelineMode === 'frames' && (event.key === 'Delete' || event.key === 'Backspace')) {
+      event.preventDefault();
+      deleteSelectedFrames();
+      return;
+    }
+    if (event.key === 'Escape' && selectedStretchFrames.size > 1) clearFrameSelection();
     if (event.code === 'Space') {
       event.preventDefault();
       if (!spaceDown) {
@@ -5813,6 +6162,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     });
   }
   window.addEventListener('resize', handleViewportResize);
+  window.addEventListener('resize', () => setFrameActionsMenu(false));
   window.addEventListener('orientationchange', handleViewportResize);
   if (typeof ResizeObserver === 'function' && $('#stageWrap')) {
     new ResizeObserver(handleViewportResize).observe($('#stageWrap'));

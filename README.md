@@ -32,6 +32,30 @@ cd android
 
 El APK quedará en `android/app/build/outputs/apk/debug/app-debug.apk`.
 
+## Pruebas
+
+```bash
+npm run test:ui
+```
+
+Compila la app con Vite y ejecuta una prueba de humo en jsdom sobre el flujo principal: abrir la biblioteca, entrar a un clip, seleccionar fotogramas por rango, copiar/cortar/pegar/duplicar con deshacer, editar «Mi paleta», renombrar el proyecto y crear un lienzo con otro tamaño. Las pruebas no se ejecutan dentro del APK.
+
+## Funciones de la alpha 11
+
+- La línea de tiempo permite seleccionar varios fotogramas: **Shift + clic** marca un rango completo y, en pantallas táctiles, mantener pulsado un fotograma lo suma o lo quita de la selección. Una barra sobre el pie de la línea de tiempo muestra cuántos fotogramas hay seleccionados.
+- Los fotogramas seleccionados se pueden **copiar, cortar, pegar y duplicar** conservando su exposición y sus keyframes. Hay un menú **▦** junto a los controles de fotogramas para usarlo sin teclado y atajos `Ctrl/Cmd + C`, `X`, `V`, `D`, `A` y `Supr` en escritorio. Pegar inserta después del fotograma actual y la selección resultante queda lista para seguir editando; todas las operaciones se pueden deshacer.
+- **Mi paleta** del selector de color ahora se puede editar desde el móvil con el botón **Editar**: al activarlo basta tocar un color para quitarlo de la paleta. En escritorio sigue funcionando el clic derecho.
+- El proyecto actual se puede renombrar desde **Configuración** sin volver a la biblioteca.
+- La **piel de cebolla avanzada** vuelve a mostrarse con la opacidad configurada en las funciones experimentales (antes se dibujaba casi transparente) y el fotograma base de un proyecto nuevo adopta el tamaño de lienzo elegido al crearlo.
+
+## Funciones de la alpha 10
+
+- Marca e icono actualizados: la aplicación abre en el **menú de proyectos** a pantalla completa, con vista previa, tamaño de lienzo y FPS de cada animación.
+- **Nuevo proyecto** permite elegir nombre, tamaño de lienzo de 64 a 4096 px por lado y velocidad de 1 a 60 FPS antes de empezar a dibujar.
+- El selector de color se organiza en pestañas **Elegir color / Paleta**, con una paleta propia guardada en el dispositivo.
+- **Configuración** reúne las funciones experimentales opcionales (piel de cebolla de varios vecinos con opacidad y reproducción en bucle) y las acciones para cambiar de proyecto o salir.
+- El panel Capas y el menú Clips refuerzan sus ajustes de subcapas, y la interfaz compacta la barra superior y el pie de la línea de tiempo en pantallas pequeñas.
+
 ## Funciones de la alpha 9
 
 - El control **FPS** abre un ajuste con flechas de aumento/reducción y límites de 1 a 60 FPS. Al cambiarlo se conservan los tiempos en segundos de clips, audio/vídeo y exposiciones de dibujo; los keyframes de **Movimiento** también se guardan en segundos y mantienen su velocidad de interpolación. Los proyectos anteriores migran sus tiempos usando el FPS guardado.
