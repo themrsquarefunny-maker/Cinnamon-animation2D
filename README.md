@@ -13,13 +13,13 @@ Abre la dirección que indique Vite. También puedes ejecutar un servidor estát
 
 ## Probar en Android
 
-Cada push a `main` o a una rama `arena/**`, cada pull request hacia `main` y cada ejecución manual generan un APK de depuración mediante [`.github/workflows/build.yml`](.github/workflows/build.yml).
+Cada push a `main` o a una rama `arena/**`, cada pull request hacia `main` y cada ejecución manual generan APK de depuración y de release firmadas con la **misma clave universal** mediante [`.github/workflows/build.yml`](.github/workflows/build.yml).
 
 1. Abre la pestaña **Actions** del repositorio y selecciona **Build Android APK**.
-2. Entra al último resultado exitoso y descarga el artefacto **lig-android-debug-apk**.
-3. Descomprime el artefacto e instala `app-debug.apk` en el teléfono. Android puede pedir autorización para instalar aplicaciones desde esa fuente.
+2. Entra al último resultado exitoso y descarga **lig-android-debug-apk** o **lig-android-release-apk**.
+3. Descomprime el artefacto e instala la APK en el teléfono. Android puede pedir autorización para instalar aplicaciones desde esa fuente.
 
-El APK es una compilación de prueba (debug), no una versión firmada para Google Play. Los artefactos de Actions se conservan durante 14 días.
+Todas las compilaciones se firman con [`android/keystore/cinnamon-universal.p12`](android/keystore/README.md), así que las actualizaciones se instalan encima de la app sin desinstalarla. La primera vez que se pasa de una APK anterior (firmada con la clave efímera de GitHub Actions) hay que desinstalar una vez, porque Android no permite cambiar la firma de una app ya instalada. Los artefactos de Actions se conservan durante 14 días.
 
 Para compilar localmente se necesita Node.js 22, JDK 21 y Android SDK (API 35):
 
@@ -42,7 +42,16 @@ El análisis competitivo de ToonSquid, FlipaClip, ibisPaint, Rough Animator y Pr
 npm run test:ui
 ```
 
-Compila la app con Vite y ejecuta una prueba de humo en jsdom sobre el flujo principal: abrir la biblioteca, entrar a un clip, seleccionar fotogramas por rango, copiar/cortar/pegar/duplicar con deshacer, editar «Mi paleta», renombrar el proyecto y crear un lienzo con otro tamaño. Las pruebas no se ejecutan dentro del APK.
+Compila la app con Vite y ejecuta una prueba de humo en jsdom sobre el flujo principal: abrir la biblioteca, entrar a un clip, seleccionar fotogramas por rango, copiar/cortar/pegar/duplicar con deshacer, editar «Mi paleta», comprobar la barra rápida de tamaño/opacidad, activar los pinceles beta, renombrar el proyecto y crear un lienzo con otro tamaño. Las pruebas no se ejecutan dentro del APK.
+
+## Funciones de la alpha 12
+
+- **Tamaño y opacidad** se movieron a una barra fija justo encima de la línea de tiempo, con deslizadores más grandes y valores separados para que no se solapen ni queden fuera de alcance en el móvil. El botón de color sigue en la barra superior del lienzo.
+- El selector de color **aplica el color al instante**: ya no hay que pulsar «Usar color». Cerrar con ×, tocar fuera o pulsar Escape conserva el color elegido, que también queda en «Usados recientemente».
+- **Pinceles beta**: storyboard (trazo ancho para planificar planos), lápiz simulado (textura irregular) y sombreado (borde suave). Se activan en **Configuración → Funciones experimentales** y aparecen como preajustes del pincel; el estilo se guarda con el proyecto.
+- El botón **Salir** vuelve a mostrar su texto en móvil.
+- Al abrir un proyecto desde la biblioteca, la vista del editor vuelve arriba aunque la lista de proyectos estuviera desplazada.
+- **Keystore universal** para Android: debug y release comparten firma, con `versionCode 2` y `versionName 0.6.0`. Las actualizaciones ya no obligan a desinstalar la app (solo la primera vez, al cambiar desde la firma anterior).
 
 ## Funciones de la alpha 11
 

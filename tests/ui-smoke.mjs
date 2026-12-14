@@ -83,9 +83,24 @@ await sleep(600);
 
 check('la app arranca y abre el menú de proyectos', !$('#projectsModal').hidden);
 check('hay una tarjeta de proyecto', $$('.project-card-main').length >= 1);
+$('#projectsModal').scrollTop = 240;
+window.document.documentElement.scrollTop = 240;
+window.document.body.scrollTop = 240;
 click($$('.project-card-main')[0]);
 await sleep(700);
 check('el proyecto se abre en el editor', $('#projectsModal').hidden);
+check('al entrar al proyecto la vista vuelve arriba', $('#projectsModal').scrollTop === 0 && window.document.documentElement.scrollTop === 0 && window.document.body.scrollTop === 0,
+  `${$('#projectsModal').scrollTop}/${window.document.documentElement.scrollTop}/${window.document.body.scrollTop}`);
+check('el botón Salir conserva su texto', $('#exitEditorBtn span')?.textContent === 'Salir');
+check('la barra de tamaño y opacidad está encima de la línea de tiempo',
+  Boolean($('#brushQuickbar')) && Boolean($('#brushQuickbar').compareDocumentPosition($('#timeline')) & window.Node.DOCUMENT_POSITION_FOLLOWING));
+check('ya no existe el botón Usar color', !$('#applyColor') && !$('#cancelColor'));
+$('#brushSize').value = '12';
+$('#brushSize').dispatchEvent(new window.Event('input', { bubbles: true }));
+$('#opacityRange').value = '40';
+$('#opacityRange').dispatchEvent(new window.Event('input', { bubbles: true }));
+await sleep(80);
+check('tamaño y opacidad se sincronizan sin solaparse', $('#sizeValue').textContent === '12 px' && $('#opacityValue').textContent === '40%' && $('#thicknessRange').value === '12');
 check('los controles de clips están disponibles', !$('#editClipFramesBtn').hidden);
 click($('#editClipFramesBtn'));
 await sleep(400);
@@ -141,8 +156,13 @@ check('el modo edición de paleta se activa', $('#savedColorPalette').classList.
 click($$('#savedColorPalette button')[0]);
 await sleep(100);
 check('tocar un color lo quita de la paleta', $$('#savedColorPalette button').length === 0);
-click($('#cancelColor'));
+check('el selector avisa que el color se aplica al instante', Boolean($('#colorLiveHint')));
+click($$('#colorPaletteLarge button')[11]);
 await sleep(100);
+check('el color se aplica sin confirmar', $('#hexValue').textContent === '#FFFFFF');
+click($('#closeColorModal'));
+await sleep(100);
+check('cerrar el selector conserva el color elegido', $('#colorModal').hidden && $('#verticalColorChip').style.background.includes('255'));
 
 // renombrar desde configuración
 window.prompt = () => 'Proyecto renombrado';
@@ -209,6 +229,29 @@ check('la piel de cebolla avanzada usa la opacidad configurada', onionAlphas.som
 click($('#clipViewBackBtn'));
 await sleep(250);
 check('las acciones de fotogramas se ocultan en modo clips', $('#frameActionsBtn').hidden === true && $('#frameSelectionBar').hidden === true);
+
+// --- pinceles beta ---
+click($('#exitEditorBtn'));
+await sleep(250);
+click($('#betaSettingsBtn'));
+await sleep(150);
+check('los pinceles beta empiezan apagados', $('#betaBrushesEnabled').checked === false && $('#betaBrushOptions').classList.contains('disabled') && $('[data-preset="storyboard"]').hidden === true);
+$('#betaBrushesEnabled').checked = true;
+$('#betaBrushesEnabled').dispatchEvent(new window.Event('change', { bubbles: true }));
+await sleep(120);
+check('activar pinceles beta habilita sus opciones', !$('#betaBrushOptions').classList.contains('disabled') && $('#betaBrushOptions').querySelectorAll('input:checked').length === 3);
+click($('#closeProjectSettings'));
+await sleep(250);
+if ($('#projectsModal').hidden === false) { click($$('.project-card-main')[0]); await sleep(600); }
+click($('#quickAdjustBtn'));
+await sleep(150);
+check('los presets beta aparecen al activarlos', !$('[data-preset="storyboard"]').hidden && !$('[data-preset="graphite"]').hidden && !$('[data-preset="shading"]').hidden);
+click($('[data-preset="storyboard"]'));
+await sleep(150);
+check('el pincel de storyboard queda activo', $('#quickBrushName').textContent === 'Storyboard' && $('#quickBrushBadge').hidden === false);
+click($('#closeBrushSettings'));
+await sleep(100);
+check('el estilo beta se guarda en el proyecto', (window.localStorage.getItem('lig-projects-v1') || '').includes('"style":"storyboard"'));
 
 // --- la barra de selección admite pegar sin selección múltiple desde el menú ---
 click($('#editClipFramesBtn'));

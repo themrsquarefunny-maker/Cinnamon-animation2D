@@ -8,6 +8,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let H = 720;
   const MAX_DRAWING_FRAMES = 2400;
   const MAX_TIMELINE_SECONDS = 200;
+  const BRUSH_STYLES = ['solid', 'storyboard', 'graphite', 'shading'];
+  const BETA_BRUSH_LABELS = { solid: 'Pincel', storyboard: 'Storyboard', graphite: 'Lápiz real', shading: 'Sombreado' };
   const STORAGE_KEY = 'lig-projects-v1';
   const LEGACY_KEY = 'lig-project';
   const $ = (selector) => document.querySelector(selector);
@@ -104,6 +106,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let size = 5;
   let opacity = 1;
   let brushTip = 'round';
+  let brushStyle = 'solid';
+  let brushStampCache = null;
   let smoothing = 0.18;
   let hue = 0;
   let saturation = 0.15;
@@ -114,7 +118,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let startPoint = null;
   let previousPoint = null;
   let onionOn = false;
-  let betaPreferences = { onionEnabled: false, onionFrames: 1, onionOpacity: 18, loopPlayback: true };
+  let betaPreferences = {
+    onionEnabled: false, onionFrames: 1, onionOpacity: 18, loopPlayback: true,
+    brushesEnabled: false, brushStoryboard: true, brushGraphite: true, brushShading: true,
+  };
   let isPlaying = false;
   let playTimer = 0;
   let playbackClock = null;
@@ -904,7 +911,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     project.activeSublayerId = activeSublayerId;
     project.stretchFrameEnabled = stretchFrameEnabled;
     project.fillTolerance = fillTolerance;
-    project.brush = { size, opacity, smoothing, tip: brushTip, color };
+    project.brush = { size, opacity, smoothing, tip: brushTip, color, style: brushStyle };
     project.updatedAt = Date.now();
   }
 
@@ -2810,14 +2817,53 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       : `Exposición aplicada a ${targetLabel}`);
   }
 
+  function brushIsAvailable(style) {
+    if (style === 'solid') return true;
+    if (!betaPreferences.brushesEnabled) return false;
+    if (style === 'storyboard') return betaPreferences.brushStoryboard;
+    if (style === 'graphite') return betaPreferences.brushGraphite;
+    if (style === 'shading') return betaPreferences.brushShading;
+    return false;
+  }
+  function activeBrushStyle() {
+    return brushIsAvailable(brushStyle) ? brushStyle : 'solid';
+  }
+  function syncBrushPresetAvailability() {
+    $('#brushPresets')?.querySelectorAll('[data-beta-brush]').forEach((button) => {
+      button.hidden = !brushIsAvailable(button.dataset.betaBrush);
+    });
+  }
+  function syncQuickBrush() {
+    const style = activeBrushStyle();
+    const toolLabels = { brush: 'Pincel', eraser: 'Borrador', fill: 'Relleno', moveFrame: 'Mover', shape: 'Forma' };
+    const name = $('#quickBrushName');
+    if (name) name.textContent = tool === 'brush' ? (BETA_BRUSH_LABELS[style] || 'Pincel') : (toolLabels[tool] || 'Pincel');
+    const badge = $('#quickBrushBadge');
+    if (badge) badge.hidden = tool !== 'brush' || style === 'solid';
+    const icon = $('#quickBrushIcon');
+    if (icon) {
+      if (tool === 'eraser') icon.textContent = '⌫';
+      else if (tool === 'fill') icon.textContent = '◈';
+      else if (tool === 'moveFrame') icon.textContent = '⤢';
+      else if (tool === 'shape') icon.textContent = '／';
+      else icon.textContent = style === 'storyboard' ? '▤' : style === 'shading' ? '◍' : '✳';
+    }
+    $('#brushQuickbar')?.classList.toggle('is-beta', style !== 'solid');
+    [$('#brushPreview'), $('#brushPreviewLarge')].forEach((element) => {
+      if (element) element.dataset.style = style;
+    });
+  }
   function updateBrushPreview() {
-    const diameter = Math.max(3, Math.min(42, size * 1.5));
+    const style = activeBrushStyle();
+    const diameter = Math.max(3, Math.min(42, size * (style === 'shading' ? 1.8 : 1.5)));
     const previews = [$('#brushPreview'), $('#brushPreviewLarge')];
     previews.forEach((element) => {
       if (!element) return;
       element.style.width = `${diameter}px`;
       element.style.height = `${diameter}px`;
-      element.style.background = color;
+      element.style.background = style === 'shading'
+        ? `radial-gradient(circle, ${color} 0%, ${color}00 72%)`
+        : color;
       element.style.opacity = opacity;
       element.style.borderRadius = brushTip === 'round' ? '50%' : '2px';
     });
@@ -2833,8 +2879,6 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if ($('#thicknessLabel')) $('#thicknessLabel').textContent = `${size} px`;
     if ($('#modalSizeValue')) $('#modalSizeValue').textContent = `${size} px`;
     if ($('#opacityRange')) $('#opacityRange').value = Math.round(opacity * 100);
-    if ($('#verticalOpacityRange')) $('#verticalOpacityRange').value = Math.round(opacity * 100);
-    if ($('#verticalOpacityValue')) $('#verticalOpacityValue').value = `${Math.round(opacity * 100)}%`;
     if ($('#modalBrushOpacity')) $('#modalBrushOpacity').value = Math.round(opacity * 100);
     if ($('#opacityValue')) $('#opacityValue').textContent = `${Math.round(opacity * 100)}%`;
     if ($('#modalOpacityValue')) $('#modalOpacityValue').textContent = `${Math.round(opacity * 100)}%`;
@@ -2843,12 +2887,18 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#roundTipBtn')?.classList.toggle('active', brushTip === 'round');
     $('#squareTipBtn')?.classList.toggle('active', brushTip === 'square');
     if ($('#tipName')) $('#tipName').textContent = brushTip === 'round' ? 'Redonda' : 'Cuadrada';
+    syncBrushPresetAvailability();
+    syncQuickBrush();
+    $('#brushPresets')?.querySelectorAll('[data-beta-brush]').forEach((button) => {
+      button.classList.toggle('selected', button.dataset.betaBrush === activeBrushStyle());
+    });
   }
 
   function openBrushSettings() {
     updateBrushPreview();
     $('#brushSettingsModal').hidden = false;
   }
+  $('#quickAdjustBtn').addEventListener('click', openBrushSettings);
   $('#closeBrushSettings').addEventListener('click', () => { $('#brushSettingsModal').hidden = true; });
   $('#brushSettingsModal').addEventListener('click', (event) => {
     if (event.target.id === 'brushSettingsModal') event.currentTarget.hidden = true;
@@ -2871,19 +2921,23 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   $('#roundTipBtn').addEventListener('click', () => { brushTip = 'round'; updateBrushPreview(); persist(); });
   $('#squareTipBtn').addEventListener('click', () => { brushTip = 'square'; updateBrushPreview(); persist(); });
   const brushPresets = {
-    pencil: { size: 3, opacity: 0.74, smoothing: 0.34, tip: 'round' },
-    ink: { size: 5, opacity: 1, smoothing: 0.48, tip: 'round' },
-    marker: { size: 18, opacity: 0.52, smoothing: 0.08, tip: 'square' },
+    pencil: { size: 3, opacity: 0.74, smoothing: 0.34, tip: 'round', style: 'solid' },
+    ink: { size: 5, opacity: 1, smoothing: 0.48, tip: 'round', style: 'solid' },
+    marker: { size: 18, opacity: 0.52, smoothing: 0.08, tip: 'square', style: 'solid' },
+    storyboard: { size: 20, opacity: 0.62, smoothing: 0.1, tip: 'square', style: 'storyboard' },
+    graphite: { size: 5, opacity: 0.82, smoothing: 0.4, tip: 'round', style: 'graphite' },
+    shading: { size: 30, opacity: 0.4, smoothing: 0.2, tip: 'round', style: 'shading' },
   };
   $('#brushPresets').addEventListener('click', (event) => {
     const button = event.target.closest('[data-preset]');
     if (!button) return;
     const preset = brushPresets[button.dataset.preset];
-    if (!preset) return;
+    if (!preset || button.hidden) return;
     size = preset.size;
     opacity = preset.opacity;
     smoothing = preset.smoothing;
     brushTip = preset.tip;
+    brushStyle = preset.style || 'solid';
     $('#brushPresets').querySelectorAll('button').forEach((item) => item.classList.toggle('selected', item === button));
     updateBrushPreview();
     persist();
@@ -2961,6 +3015,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     };
     $('#currentToolIcon').textContent = labels[tool]?.[0] || '✳';
     $('#currentToolName').textContent = labels[tool]?.[1] || 'Pincel';
+    syncQuickBrush();
     art.style.cursor = tool === 'eraser' ? 'cell' : tool === 'moveFrame' ? 'move' : 'crosshair';
     if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
     else drawMain();
@@ -3181,7 +3236,104 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     context.globalAlpha = opacity;
   }
 
+  function colorWithAlpha(value, alpha) {
+    const hex = /^#[0-9a-f]{6}$/i.test(value) ? value : '#26252b';
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
+  }
+  function shadingStamp() {
+    const radius = Math.max(9, Math.round(size * 1.9));
+    const key = `${color}|${radius}`;
+    if (brushStampCache?.key === key) return brushStampCache;
+    const stamp = document.createElement('canvas');
+    stamp.width = radius * 2;
+    stamp.height = radius * 2;
+    const g = stamp.getContext('2d');
+    const gradient = g.createRadialGradient(radius, radius, 0, radius, radius, radius);
+    gradient.addColorStop(0, colorWithAlpha(color, 0.5));
+    gradient.addColorStop(0.55, colorWithAlpha(color, 0.22));
+    gradient.addColorStop(1, colorWithAlpha(color, 0));
+    g.fillStyle = gradient;
+    g.beginPath();
+    g.arc(radius, radius, radius, 0, Math.PI * 2);
+    g.fill();
+    brushStampCache = { key, radius, stamp };
+    return brushStampCache;
+  }
+  function drawShadingSegment(from, to) {
+    const { radius, stamp } = shadingStamp();
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const step = Math.max(2, radius * 0.32);
+    const steps = Math.max(1, Math.ceil(distance / step));
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = Math.max(0.02, Math.min(1, opacity));
+    for (let index = 0; index <= steps; index += 1) {
+      const t = index / steps;
+      const x = from.x + (to.x - from.x) * t;
+      const y = from.y + (to.y - from.y) * t;
+      ctx.drawImage(stamp, x - radius, y - radius, radius * 2, radius * 2);
+    }
+    ctx.restore();
+  }
+  function drawGraphiteSegment(from, to) {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const length = Math.hypot(dx, dy) || 1;
+    const nx = -dy / length;
+    const ny = dx / length;
+    const spread = Math.max(0.8, size * 0.42);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = color;
+    ctx.globalCompositeOperation = 'source-over';
+    for (let pass = 0; pass < 3; pass += 1) {
+      const offset = (Math.random() - 0.5) * spread;
+      ctx.globalAlpha = Math.max(0.02, opacity * (0.18 + pass * 0.07));
+      ctx.lineWidth = Math.max(0.8, size * (0.22 + pass * 0.1));
+      ctx.beginPath();
+      ctx.moveTo(from.x + nx * offset, from.y + ny * offset);
+      ctx.lineTo(to.x + nx * offset + (Math.random() - 0.5) * size * 0.16, to.y + ny * offset);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = Math.max(0.02, opacity * 0.55);
+    ctx.lineWidth = Math.max(0.8, size * 0.18);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+  function drawStoryboardSegment(from, to) {
+    ctx.save();
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+    ctx.strokeStyle = color;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = Math.max(0.02, opacity * 0.34);
+    ctx.lineWidth = Math.max(2, size * 2.1);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    ctx.globalAlpha = Math.max(0.02, opacity * 0.8);
+    ctx.lineWidth = Math.max(0.8, size * 0.13);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    ctx.restore();
+  }
   function drawSegment(from, to) {
+    if (tool === 'brush') {
+      const style = activeBrushStyle();
+      if (style === 'shading') { drawShadingSegment(from, to); return; }
+      if (style === 'graphite') { drawGraphiteSegment(from, to); return; }
+      if (style === 'storyboard') { drawStoryboardSegment(from, to); return; }
+    }
     ctx.save();
     setStrokeStyle(ctx);
     if (tool === 'eraser') {
@@ -3422,25 +3574,24 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     pushHistory();
     startPoint = point(event);
     previousPoint = startPoint;
-    if (tool === 'brush' || tool === 'eraser') {
+    if (tool === 'brush') {
+      if (activeBrushStyle() === 'solid' && brushTip === 'square') {
+        ctx.save();
+        ctx.globalAlpha = opacity;
+        ctx.fillStyle = color;
+        ctx.fillRect(startPoint.x - size / 2, startPoint.y - size / 2, size, size);
+        ctx.restore();
+      } else {
+        drawSegment(startPoint, { x: startPoint.x + 0.01, y: startPoint.y });
+      }
+    } else if (tool === 'eraser') {
       ctx.save();
       setStrokeStyle(ctx);
-      if (tool === 'eraser') {
-        ctx.globalCompositeOperation = 'destination-out';
-        ctx.globalAlpha = 1;
-      }
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.globalAlpha = 1;
       ctx.beginPath();
-      if (tool === 'brush' && brushTip === 'square') {
-        ctx.rect(startPoint.x - size / 2, startPoint.y - size / 2, size, size);
-      } else {
-        ctx.arc(startPoint.x, startPoint.y, size / 2, 0, Math.PI * 2);
-      }
-      if (tool === 'eraser') ctx.fill();
-      else {
-        ctx.fillStyle = color;
-        ctx.globalAlpha = opacity;
-        ctx.fill();
-      }
+      ctx.arc(startPoint.x, startPoint.y, size / 2, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
   }
@@ -3605,19 +3756,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   });
   $('#opacityRange').addEventListener('input', (event) => {
     opacity = Number(event.target.value) / 100;
-    $('#verticalOpacityRange').value = String(Math.round(opacity * 100));
-    $('#verticalOpacityValue').value = `${Math.round(opacity * 100)}%`;
     updateBrushPreview();
     persist();
   });
   $('#verticalColorBtn').addEventListener('click', openColorPicker);
-  $('#verticalOpacityRange').addEventListener('input', (event) => {
-    opacity = Number(event.target.value) / 100;
-    $('#opacityRange').value = event.target.value;
-    $('#verticalOpacityValue').value = `${event.target.value}%`;
-    updateBrushPreview();
-    persist();
-  });
   function hexToHsv(hex) {
     const value = hex.replace('#', '');
     const r = parseInt(value.slice(0, 2), 16) / 255;
@@ -3711,9 +3853,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     drawSaturationValue();
     renderColorRecents();
   }
-  function closeColorPicker(restore = false) {
-    if (restore) updateColor(colorBeforePicker);
+  function closeColorPicker() {
+    if (color !== colorBeforePicker) rememberColor(color);
+    else persist();
     $('#colorModal').hidden = true;
+    notify('Color aplicado');
   }
   function renderColorRecents() {
     const container = $('#colorRecents');
@@ -3845,11 +3989,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (/^#[0-9a-f]{6}$/i.test(value)) updateColor(value);
   });
   $('#hexInput').addEventListener('change', () => rememberColor(color));
-  $('#applyColor').addEventListener('click', () => closeColorPicker());
-  $('#cancelColor').addEventListener('click', () => closeColorPicker(true));
-  $('#closeColorModal').addEventListener('click', () => closeColorPicker(true));
+  $('#closeColorModal').addEventListener('click', () => closeColorPicker());
   $('#colorModal').addEventListener('click', (event) => {
-    if (event.target.id === 'colorModal') closeColorPicker(true);
+    if (event.target.id === 'colorModal') closeColorPicker();
   });
   $('#clearRecentColors').addEventListener('click', () => {
     colorRecents = [];
@@ -5039,7 +5181,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     return {
       format: 'lig-animation-project', version: 1, id: activeProjectId, name: projectName,
       width: W, height: H, fps, current, fillTolerance, activeClipId, activeSublayerId, stretchFrameEnabled: true,
-      brush: { size, opacity, smoothing, tip: brushTip, color }, frames: frames.map(frameData),
+      brush: { size, opacity, smoothing, tip: brushTip, color, style: brushStyle }, frames: frames.map(frameData),
       clips: clips.map(cloneClipRecord),
       resourceGroups: cloneResourceGroups(resourceGroups),
     };
@@ -5059,13 +5201,14 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
 
   function defaultBrushSettings() {
-    return { size: 5, opacity: 1, smoothing: 0.18, tip: 'round', color: '#26252b' };
+    return { size: 5, opacity: 1, smoothing: 0.18, tip: 'round', color: '#26252b', style: 'solid' };
   }
   function applyProjectBrush(settings = {}) {
     size = Math.max(1, Math.min(80, Number(settings.size) || 5));
     opacity = Math.max(0.01, Math.min(1, Number(settings.opacity) || 1));
     smoothing = Math.max(0, Math.min(0.8, Number(settings.smoothing ?? 0.18)));
     brushTip = settings.tip === 'square' ? 'square' : 'round';
+    brushStyle = BRUSH_STYLES.includes(settings.style) ? settings.style : 'solid';
     updateColor(/^#[0-9a-f]{6}$/i.test(settings.color || '') ? settings.color : '#26252b');
     updateBrushPreview();
   }
@@ -5141,6 +5284,17 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       list.appendChild(card);
     });
   }
+  function resetEditorScroll() {
+    const scrollers = [
+      document.scrollingElement, document.documentElement, document.body,
+      $('#projectsModal'), $('#projectList'), document.querySelector('.projects-modal'),
+      document.querySelector('.editor-column'), $('#stageWrap'),
+    ];
+    scrollers.forEach((element) => { if (element) element.scrollTop = 0; });
+    requestAnimationFrame(() => {
+      scrollers.forEach((element) => { if (element) element.scrollTop = 0; });
+    });
+  }
   function openProjects() {
     if (isPlaying) stopPlayback();
     persist();
@@ -5154,13 +5308,24 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#betaOnionOpacity').value = String(betaPreferences.onionOpacity);
     $('#betaOnionOpacityLabel').textContent = `${betaPreferences.onionOpacity}%`;
     $('#betaLoopEnabled').checked = betaPreferences.loopPlayback;
-    document.querySelectorAll('.beta-detail-setting').forEach((row) => row.classList.toggle('disabled', !betaPreferences.onionEnabled));
+    ['#betaOnionCount', '#betaOnionOpacity'].forEach((selector) => {
+      $(selector)?.closest('.beta-setting-row')?.classList.toggle('disabled', !betaPreferences.onionEnabled);
+    });
+    if ($('#betaBrushesEnabled')) $('#betaBrushesEnabled').checked = betaPreferences.brushesEnabled;
+    if ($('#betaBrushStoryboard')) $('#betaBrushStoryboard').checked = betaPreferences.brushStoryboard;
+    if ($('#betaBrushGraphite')) $('#betaBrushGraphite').checked = betaPreferences.brushGraphite;
+    if ($('#betaBrushShading')) $('#betaBrushShading').checked = betaPreferences.brushShading;
+    $('#betaBrushOptions')?.classList.toggle('disabled', !betaPreferences.brushesEnabled);
+    syncBrushPresetAvailability();
+    syncQuickBrush();
   }
   function saveBetaSettings() {
     try { localStorage.setItem('cinnamon-beta-settings-v1', JSON.stringify(betaPreferences)); } catch (error) { /* optional convenience */ }
     syncBetaSettings();
+    updateBrushPreview();
     drawOnion();
     if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
+    persist();
   }
   let settingsOpenedFromHome = false;
   $('#betaSettingsBtn').addEventListener('click', () => {
@@ -5173,6 +5338,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   $('#betaOnionCount').addEventListener('input', (event) => { betaPreferences.onionFrames = Math.max(1, Math.min(3, Number(event.target.value) || 1)); saveBetaSettings(); });
   $('#betaOnionOpacity').addEventListener('input', (event) => { betaPreferences.onionOpacity = Math.max(5, Math.min(50, Number(event.target.value) || 18)); saveBetaSettings(); });
   $('#betaLoopEnabled').addEventListener('change', (event) => { betaPreferences.loopPlayback = event.target.checked; saveBetaSettings(); });
+  $('#betaBrushesEnabled').addEventListener('change', (event) => { betaPreferences.brushesEnabled = event.target.checked; saveBetaSettings(); });
+  $('#betaBrushStoryboard').addEventListener('change', (event) => { betaPreferences.brushStoryboard = event.target.checked; saveBetaSettings(); });
+  $('#betaBrushGraphite').addEventListener('change', (event) => { betaPreferences.brushGraphite = event.target.checked; saveBetaSettings(); });
+  $('#betaBrushShading').addEventListener('change', (event) => { betaPreferences.brushShading = event.target.checked; saveBetaSettings(); });
   $('#closeProjectSettings').addEventListener('click', () => {
     $('#projectSettingsModal').hidden = true;
     if (settingsOpenedFromHome) { settingsOpenedFromHome = false; openProjects(); }
@@ -5191,12 +5360,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   $('#leaveProjectBtn').addEventListener('click', leaveProject);
   $('#changeProjectBtn').addEventListener('click', leaveProject);
   $('#exitEditorBtn').addEventListener('click', leaveProject);
-  $('#closeProjects').addEventListener('click', () => { $('#projectsModal').hidden = true; });
+  $('#closeProjects').addEventListener('click', () => { $('#projectsModal').hidden = true; resetEditorScroll(); });
   async function activateProject(id) {
     const record = projects.find((project) => project.id === id);
     if (!record) return;
     if (id === activeProjectId) {
       $('#projectsModal').hidden = true;
+      resetEditorScroll();
       return;
     }
     persist();
@@ -5246,6 +5416,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     renderClips();
     renderProjectList();
     $('#projectsModal').hidden = true;
+    resetEditorScroll();
     resetCameraView();
     persist();
   }
@@ -5814,7 +5985,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         activeStretchBarFrame = null;
         syncFrameData();
       }
-      if (!$('#colorModal').hidden) closeColorPicker(true);
+      if (!$('#colorModal').hidden) closeColorPicker();
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
       event.preventDefault();
@@ -6107,6 +6278,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
           onionFrames: Math.max(1, Math.min(3, Number(storedBeta.onionFrames) || 1)),
           onionOpacity: Math.max(5, Math.min(50, Number(storedBeta.onionOpacity) || 18)),
           loopPlayback: storedBeta.loopPlayback !== false,
+          brushesEnabled: storedBeta.brushesEnabled === true,
+          brushStoryboard: storedBeta.brushStoryboard !== false,
+          brushGraphite: storedBeta.brushGraphite !== false,
+          brushShading: storedBeta.brushShading !== false,
         };
       }
     } catch (error) { colorRecents = []; savedColorPalette = []; }

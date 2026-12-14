@@ -1,0 +1,84 @@
+/* Alpha 12: barra rápida de pincel, color en vivo y pinceles beta. */
+
+/* El color se queda arriba; tamaño y opacidad viven sobre la línea de tiempo. */
+.canvas-color-tools{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.vertical-color-button{height:32px;padding:0 11px;border:1px solid #3c3d46;border-radius:999px;background:#202127;color:#e2e1e6;font-size:11px;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.vertical-color-button:hover{background:#2a2b33;border-color:#57535a}
+.vertical-color-chip{width:18px;height:18px;flex-shrink:0;border:1px solid #ffffff38;border-radius:50%;background:#26252b;box-shadow:inset 0 0 0 1px #0003}
+.vertical-color-label{line-height:1}
+
+.brush-quickbar{display:flex;align-items:center;gap:12px;flex-shrink:0;min-height:52px;padding:6px 18px;border-top:1px solid #2d2e36;background:#15161b;box-shadow:0 -8px 24px #00000024;position:relative;z-index:2}
+.quickbar-tool{display:flex;align-items:center;gap:7px;flex-shrink:0;min-width:86px;color:#e6e4e9}
+.quickbar-tool-icon{color:#f4866d;font-size:15px;line-height:1}
+.quickbar-tool-name{font-size:11px;font-weight:650;letter-spacing:-.1px;white-space:nowrap}
+.quickbar-badge{padding:2px 5px;border-radius:4px;background:#3a2823;color:#f6a086;font:8px var(--mono);letter-spacing:.6px}
+.quickbar-badge[hidden]{display:none}
+
+.quickbar-control{display:grid;grid-template-columns:auto minmax(70px,1fr) 50px;align-items:center;gap:9px;flex:1 1 0;min-width:0;margin:0;cursor:pointer}
+.quickbar-label{font-size:10px;color:#a7a6b0;white-space:nowrap;user-select:none}
+.quickbar-control input[type=range]{width:100%;min-width:64px;height:28px;margin:0;touch-action:pan-y}
+.quickbar-control input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:99px;background:#484952}
+.quickbar-control input[type=range]::-webkit-slider-thumb{width:17px;height:17px;margin-top:-6.5px;border:2px solid #ffb19d;background:#f37d61;box-shadow:0 1px 5px #0007}
+.quickbar-control input[type=range]::-moz-range-track{height:4px;border-radius:99px;background:#484952}
+.quickbar-control input[type=range]::-moz-range-thumb{width:15px;height:15px;border:2px solid #ffb19d;border-radius:50%;background:#f37d61}
+.quickbar-value{min-width:44px;color:#e6e4e9;font:11px var(--mono);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.quickbar-adjust{width:34px;height:34px;flex-shrink:0;border:1px solid #3b3c45;border-radius:9px;background:#23242b;color:#f0a08a;font-size:15px;line-height:1;cursor:pointer}
+.quickbar-adjust:hover{background:#2d2e36}
+
+/* Modal de color: sin "Usar color"; se aplica mientras eliges. */
+.color-live-hint{margin:-6px 0 14px;padding:8px 10px;border-left:2px solid #e98368;border-radius:0 6px 6px 0;background:#24252b;color:#b9b8c1;font-size:10px;line-height:1.45}
+.color-modal-actions{display:none}
+
+/* Pinceles beta en Configuración. */
+.beta-brush-options{margin:-2px 0 8px;padding:0 10px;border-left:2px solid #4b312a;border-radius:0 9px 9px 0;background:#1d1e24;transition:opacity .15s}
+.beta-brush-options.disabled{opacity:.45;pointer-events:none}
+.beta-brush-options .beta-setting-row{padding:9px 0}
+.beta-brush-options .beta-setting-row:first-child{border-top:0}
+.beta-brush-options .beta-setting-row small{display:none}
+
+/* Presets beta del modal de pincel. */
+.brush-presets button[hidden]{display:none}
+.brush-presets .beta-preset{position:relative;border-style:dashed;border-color:#5a4038}
+.brush-presets .beta-preset small{position:absolute;top:4px;right:4px;color:#f0a087;font:7px var(--mono);letter-spacing:.5px}
+.brush-presets .beta-preset.selected{border-style:solid}
+.storyboard-mark{transform:rotate(-8deg)}
+.graphite-mark{transform:rotate(-18deg)}
+.shading-mark{opacity:.85}
+
+/* Vista previa según el trazo beta. */
+.brush-preview[data-style=graphite]{box-shadow:inset 0 0 0 1px #ffffff30;filter:contrast(1.15)}
+.brush-preview[data-style=shading]{filter:blur(1.2px)}
+.brush-preview[data-style=storyboard]{border-radius:3px!important;opacity:.65}
+
+/* El texto de "Salir" no debe desaparecer en móvil. */
+@media(max-width:760px){
+  .exit-editor-button{min-width:68px;justify-content:center}
+  .exit-editor-button span{display:inline}
+  .brush-quickbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"tool size gear" "tool opacity gear";gap:2px 7px;min-height:0;padding:6px 9px}
+  .quickbar-tool{grid-area:tool;flex-direction:column;justify-content:center;gap:2px;min-width:34px;max-width:64px}
+  .quickbar-tool-name{display:none}
+  .quickbar-tool-icon{font-size:17px}
+  .quickbar-badge{font-size:7px;padding:1px 4px}
+  .quickbar-control{grid-template-columns:46px minmax(52px,1fr) 42px;gap:6px}
+  .quickbar-control[data-control=size]{grid-area:size}
+  .quickbar-control[data-control=opacity]{grid-area:opacity}
+  .quickbar-label{font-size:9.5px}
+  .quickbar-value{min-width:40px;font-size:10px}
+  .quickbar-adjust{grid-area:gear;width:32px;height:32px;align-self:center}
+  .canvas-color-tools{gap:5px}
+  .vertical-color-button{height:30px;padding:0 9px;gap:6px;font-size:10px}
+  .vertical-color-chip{width:16px;height:16px}
+  .canvas-toolbar{gap:6px}
+}
+
+@media(max-width:380px){
+  .vertical-color-label{display:none}
+  .vertical-color-button{width:34px;justify-content:center;padding:0}
+  .quickbar-control{grid-template-columns:42px minmax(44px,1fr) 38px}
+  .quickbar-label{font-size:9px}
+}
+
+@media(max-height:680px) and (max-width:760px){
+  .brush-quickbar{padding-block:4px}
+  .quickbar-control input[type=range]{height:24px}
+}
