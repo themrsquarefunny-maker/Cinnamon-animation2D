@@ -1,4 +1,4 @@
-# Lig — Estudio de animación 2D
+# Cinnamon-animation2D — Estudio de animación 2D
 
 Prototipo de una aplicación de animación 2D cuadro a cuadro, inspirado en la sencillez de herramientas como ToonSquid. La interfaz se adapta a pantallas pequeñas y puede probarse como web o instalarse en Android. Está construido con HTML, CSS, JavaScript, Vite y Capacitor.
 
@@ -13,13 +13,13 @@ Abre la dirección que indique Vite. También puedes ejecutar un servidor estát
 
 ## Probar en Android
 
-Cada push a `main` o a una rama `arena/**`, cada pull request hacia `main` y cada ejecución manual generan un APK de depuración mediante [`.github/workflows/build.yml`](.github/workflows/build.yml).
+Cada push a `main` o a una rama `arena/**`, cada pull request hacia `main` y cada ejecución manual generan APK de depuración y de release firmadas con la **misma clave universal** mediante [`.github/workflows/build.yml`](.github/workflows/build.yml).
 
 1. Abre la pestaña **Actions** del repositorio y selecciona **Build Android APK**.
-2. Entra al último resultado exitoso y descarga el artefacto **lig-android-debug-apk**.
-3. Descomprime el artefacto e instala `app-debug.apk` en el teléfono. Android puede pedir autorización para instalar aplicaciones desde esa fuente.
+2. Entra al último resultado exitoso y descarga **lig-android-debug-apk** o **lig-android-release-apk**.
+3. Descomprime el artefacto e instala la APK en el teléfono. Android puede pedir autorización para instalar aplicaciones desde esa fuente.
 
-El APK es una compilación de prueba (debug), no una versión firmada para Google Play. Los artefactos de Actions se conservan durante 14 días.
+Todas las compilaciones se firman con [`android/keystore/cinnamon-universal.p12`](android/keystore/README.md), así que las actualizaciones se instalan encima de la app sin desinstalarla. La primera vez que se pasa de una APK anterior (firmada con la clave efímera de GitHub Actions) hay que desinstalar una vez, porque Android no permite cambiar la firma de una app ya instalada. Los artefactos de Actions se conservan durante 14 días.
 
 Para compilar localmente se necesita Node.js 22, JDK 21 y Android SDK (API 35):
 
@@ -31,6 +31,43 @@ cd android
 ```
 
 El APK quedará en `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## Investigación de producto
+
+El análisis competitivo de ToonSquid, FlipaClip, ibisPaint, Rough Animator y Procreate Dreams, con la matriz de funciones y el backlog priorizado por fases, está en [`docs/analisis-competencia-2026.md`](docs/analisis-competencia-2026.md).
+
+## Pruebas
+
+```bash
+npm run test:ui
+```
+
+Compila la app con Vite y ejecuta una prueba de humo en jsdom sobre el flujo principal: abrir la biblioteca, entrar a un clip, seleccionar fotogramas por rango, copiar/cortar/pegar/duplicar con deshacer, editar «Mi paleta», comprobar la barra rápida de tamaño/opacidad, activar los pinceles beta, renombrar el proyecto y crear un lienzo con otro tamaño. Las pruebas no se ejecutan dentro del APK.
+
+## Funciones de la alpha 12
+
+- **Tamaño y opacidad** se movieron a una barra fija justo encima de la línea de tiempo, con deslizadores más grandes y valores separados para que no se solapen ni queden fuera de alcance en el móvil. El botón de color sigue en la barra superior del lienzo.
+- El selector de color **aplica el color al instante**: ya no hay que pulsar «Usar color». Cerrar con ×, tocar fuera o pulsar Escape conserva el color elegido, que también queda en «Usados recientemente».
+- **Pinceles beta**: storyboard (trazo ancho para planificar planos), lápiz simulado (textura irregular) y sombreado (borde suave). Se activan en **Configuración → Funciones experimentales** y aparecen como preajustes del pincel; el estilo se guarda con el proyecto.
+- El botón **Salir** vuelve a mostrar su texto en móvil.
+- Al abrir un proyecto desde la biblioteca, la vista del editor vuelve arriba aunque la lista de proyectos estuviera desplazada.
+- **Keystore universal** para Android: debug y release comparten firma, con `versionCode 2` y `versionName 0.6.0`. Las actualizaciones ya no obligan a desinstalar la app (solo la primera vez, al cambiar desde la firma anterior).
+
+## Funciones de la alpha 11
+
+- La línea de tiempo permite seleccionar varios fotogramas: **Shift + clic** marca un rango completo y, en pantallas táctiles, mantener pulsado un fotograma lo suma o lo quita de la selección. Una barra sobre el pie de la línea de tiempo muestra cuántos fotogramas hay seleccionados.
+- Los fotogramas seleccionados se pueden **copiar, cortar, pegar y duplicar** conservando su exposición y sus keyframes. Hay un menú **▦** junto a los controles de fotogramas para usarlo sin teclado y atajos `Ctrl/Cmd + C`, `X`, `V`, `D`, `A` y `Supr` en escritorio. Pegar inserta después del fotograma actual y la selección resultante queda lista para seguir editando; todas las operaciones se pueden deshacer.
+- **Mi paleta** del selector de color ahora se puede editar desde el móvil con el botón **Editar**: al activarlo basta tocar un color para quitarlo de la paleta. En escritorio sigue funcionando el clic derecho.
+- El proyecto actual se puede renombrar desde **Configuración** sin volver a la biblioteca.
+- La **piel de cebolla avanzada** vuelve a mostrarse con la opacidad configurada en las funciones experimentales (antes se dibujaba casi transparente) y el fotograma base de un proyecto nuevo adopta el tamaño de lienzo elegido al crearlo.
+
+## Funciones de la alpha 10
+
+- Marca e icono actualizados: la aplicación abre en el **menú de proyectos** a pantalla completa, con vista previa, tamaño de lienzo y FPS de cada animación.
+- **Nuevo proyecto** permite elegir nombre, tamaño de lienzo de 64 a 4096 px por lado y velocidad de 1 a 60 FPS antes de empezar a dibujar.
+- El selector de color se organiza en pestañas **Elegir color / Paleta**, con una paleta propia guardada en el dispositivo.
+- **Configuración** reúne las funciones experimentales opcionales (piel de cebolla de varios vecinos con opacidad y reproducción en bucle) y las acciones para cambiar de proyecto o salir.
+- El panel Capas y el menú Clips refuerzan sus ajustes de subcapas, y la interfaz compacta la barra superior y el pie de la línea de tiempo en pantallas pequeñas.
 
 ## Funciones de la alpha 9
 

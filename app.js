@@ -8,6 +8,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let H = 720;
   const MAX_DRAWING_FRAMES = 2400;
   const MAX_TIMELINE_SECONDS = 200;
+  const BRUSH_STYLES = ['solid', 'storyboard', 'graphite', 'shading'];
+  const BETA_BRUSH_LABELS = { solid: 'Pincel', storyboard: 'Storyboard', graphite: 'Lápiz real', shading: 'Sombreado' };
   const STORAGE_KEY = 'lig-projects-v1';
   const LEGACY_KEY = 'lig-project';
   const $ = (selector) => document.querySelector(selector);
@@ -70,6 +72,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let resourceGroups = [];
   let activeResourceGroupId = 'all';
   let selectedStretchFrames = new Set();
+  let lastFrameAnchor = 0;
+  let frameClipboard = null;
+  let paletteEditMode = false;
   let motionEditorFrame = 0;
   let motionTransformDraft = null;
   let frameTransformState = null;
@@ -101,6 +106,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let size = 5;
   let opacity = 1;
   let brushTip = 'round';
+  let brushStyle = 'solid';
+  let brushStampCache = null;
   let smoothing = 0.18;
   let hue = 0;
   let saturation = 0.15;
@@ -111,7 +118,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let startPoint = null;
   let previousPoint = null;
   let onionOn = false;
-  let betaPreferences = { onionEnabled: false, onionFrames: 1, onionOpacity: 18, loopPlayback: true };
+  let betaPreferences = {
+    onionEnabled: false, onionFrames: 1, onionOpacity: 18, loopPlayback: true,
+    brushesEnabled: false, brushStoryboard: true, brushGraphite: true, brushShading: true,
+  };
   let isPlaying = false;
   let playTimer = 0;
   let playbackClock = null;
@@ -901,7 +911,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     project.activeSublayerId = activeSublayerId;
     project.stretchFrameEnabled = stretchFrameEnabled;
     project.fillTolerance = fillTolerance;
-    project.brush = { size, opacity, smoothing, tip: brushTip, color };
+    project.brush = { size, opacity, smoothing, tip: brushTip, color, style: brushStyle };
     project.updatedAt = Date.now();
   }
 
@@ -1111,11 +1121,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     octx.clearRect(0, 0, W, H);
     if (!onionOn || frames.length < 2) return;
     const neighborCount = betaPreferences.onionEnabled ? betaPreferences.onionFrames : 1;
-    const baseAlpha = betaPreferences.onionEnabled ? betaPreferences.onionOpacity / 100 : 18;
+    const baseAlpha = betaPreferences.onionEnabled ? betaPreferences.onionOpacity / 100 : 0.18;
     for (let distance = neighborCount; distance >= 1; distance -= 1) {
       const previous = frames[current - distance];
       const next = frames[current + distance];
-      const alpha = (baseAlpha / 100) / distance;
+      const alpha = baseAlpha / distance;
       if (previous) {
         octx.save();
         octx.globalAlpha = alpha;
@@ -1189,6 +1199,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     undoStack = [];
     redoStack = [];
     selectedStretchFrames.clear();
+    lastFrameAnchor = 0;
     activeStretchBarFrame = null;
     inlineStretchHistoryKey = '';
   }
@@ -1220,9 +1231,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#clipsTrack').hidden = timelineMode !== 'clips';
     $('#framesRow').hidden = timelineMode === 'clips';
     $('#clipViewBackBtn').hidden = timelineMode !== 'frames';
-    ['addFrameBtn', 'duplicateFrameBtn', 'deleteFrameBtn', 'onionToggle'].forEach((id) => {
+    ['addFrameBtn', 'duplicateFrameBtn', 'deleteFrameBtn', 'onionToggle', 'frameActionsBtn'].forEach((id) => {
       $(`#${id}`).hidden = timelineMode !== 'frames';
     });
+    if (timelineMode !== 'frames' || $('#frameActionsMenu').hidden === false) setFrameActionsMenu(false);
+    syncFrameSelectionUI();
     $('#timeline').classList.toggle('frame-editor-mode', timelineMode === 'frames');
     $('#timeline').classList.toggle('clip-editor-mode', timelineMode === 'clips');
     $('#timelineTimeControl').hidden = timelineMode !== 'clips';
@@ -2410,7 +2423,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         if (event.pointerType === 'mouse') return;
         frameHoldTimer = setTimeout(() => {
           frameHoldTriggered = true;
-          selectFrame(index, { multi: true });
+          selectFrame(index, { toggle: true });
         }, 460);
       });
       cell.addEventListener('pointerup', () => clearTimeout(frameHoldTimer));
@@ -2432,7 +2445,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
           return;
         }
         if (activeStretchBarFrame !== null && activeStretchBarFrame !== index) activeStretchBarFrame = null;
-        selectFrame(index, { shiftKey: event.shiftKey });
+        selectFrame(index, { range: event.shiftKey });
       });
       framesRow.appendChild(cell);
     });
@@ -2467,17 +2480,29 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (!$('#sublayersModal').hidden) renderKeyframeEditor();
     }
     updateFrameEditorControls();
+    syncFrameSelectionUI();
   }
 
   function selectFrame(index, options = {}) {
     const clip = activeClip();
     const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
     current = Math.max(0, Math.min(frames.length - 1, index));
-    if ((options.shiftKey || options.multi) && selectedStretchFrames.size > 0) {
-      if (selectedStretchFrames.has(current) && selectedStretchFrames.size > 1) selectedStretchFrames.delete(current);
+    const hasSelection = selectedStretchFrames.size > 0;
+    if (options.toggle) {
+      if (!hasSelection) selectedStretchFrames = new Set([current]);
+      else if (selectedStretchFrames.has(current) && selectedStretchFrames.size > 1) selectedStretchFrames.delete(current);
       else selectedStretchFrames.add(current);
+      lastFrameAnchor = current;
+    } else if (options.range) {
+      const anchor = hasSelection ? Math.max(0, Math.min(frames.length - 1, lastFrameAnchor)) : current;
+      const from = Math.min(anchor, current);
+      const to = Math.max(anchor, current);
+      const range = new Set();
+      for (let frame = from; frame <= to; frame += 1) range.add(frame);
+      selectedStretchFrames = range;
     } else {
       selectedStretchFrames = new Set([current]);
+      lastFrameAnchor = current;
     }
     if (layer) layer.current = current;
     syncFramePlaybackPosition();
@@ -2487,6 +2512,256 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     syncFrameData();
     renderKeyframeEditor();
     persist();
+  }
+  function frameSelectionIndexes() {
+    const valid = [...selectedStretchFrames]
+      .filter((index) => Number.isInteger(index) && index >= 0 && index < frames.length)
+      .sort((a, b) => a - b);
+    return valid.length ? valid : [Math.max(0, Math.min(current, Math.max(0, frames.length - 1)))];
+  }
+  function editableTimelineLayer() {
+    const clip = activeClip();
+    return timelineMode === 'frames' && isEditableClip(clip) ? activeSublayer(clip) : null;
+  }
+  function syncFrameSelectionUI() {
+    const bar = $('#frameSelectionBar');
+    if (!bar) return;
+    const selected = frameSelectionIndexes();
+    const multiple = selected.length > 1 && Boolean(editableTimelineLayer());
+    bar.hidden = !multiple;
+    const count = $('#frameSelectionCount');
+    if (count) count.textContent = String(selected.length);
+    const clipboardReady = Boolean(frameClipboard?.frames?.length);
+    [$('#framePasteBtn'), $('#framePasteMenuBtn')].forEach((button) => { if (button) button.disabled = !clipboardReady; });
+    const reachedLimit = frames.length >= MAX_DRAWING_FRAMES;
+    [$('#frameDuplicateSelectionBtn'), $('#frameDuplicateMenuBtn')].forEach((button) => { if (button) button.disabled = reachedLimit; });
+    const cannotDeleteAll = selected.length >= frames.length;
+    [$('#frameDeleteSelectionBtn'), $('#frameDeleteMenuBtn')].forEach((button) => { if (button) button.disabled = cannotDeleteAll; });
+    const menu = $('#frameActionsMenu');
+    if (menu && !menu.hidden) {
+      $('#frameSelectAllBtn').disabled = !editableTimelineLayer();
+      $('#frameCopyMenuBtn').disabled = !editableTimelineLayer();
+      $('#frameCutMenuBtn').disabled = !editableTimelineLayer() || cannotDeleteAll;
+    }
+  }
+  function setFrameActionsMenu(open) {
+    const menu = $('#frameActionsMenu');
+    const button = $('#frameActionsBtn');
+    if (!menu || !button) return;
+    menu.hidden = !open;
+    button.setAttribute('aria-expanded', String(Boolean(open)));
+    if (!open) return;
+    // El menú se muestra fuera del carrusel de controles para no quedar recortado.
+    const rect = button.getBoundingClientRect();
+    const width = menu.offsetWidth || 232;
+    const height = menu.offsetHeight || 250;
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+    const below = rect.bottom + 7;
+    const top = below + height > window.innerHeight - 8
+      ? Math.max(8, rect.top - height - 7) : below;
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+    syncFrameSelectionUI();
+  }
+  function scaleCanvasToProject(source) {
+    if (!source) return blankFrame();
+    if (!source.width || !source.height) return makeCanvas();
+    const target = makeCanvas();
+    const scale = Math.min(W / source.width, H / source.height);
+    const width = Math.max(1, Math.round(source.width * scale));
+    const height = Math.max(1, Math.round(source.height * scale));
+    target.getContext('2d').drawImage(source, Math.round((W - width) / 2), Math.round((H - height) / 2), width, height);
+    return target;
+  }
+  function keyframeTransformAt(layer, index) {
+    const keyframe = (layer?.keyframes || []).find((entry) => entry.frame === index);
+    return keyframe ? normalizedTransform(keyframe) : null;
+  }
+  function insertFramesAt(position, items) {
+    const clip = activeClip();
+    const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    const durations = layer ? getSublayerDurations(clip, layer) : frames.map(() => 1);
+    const start = Math.max(0, Math.min(frames.length, position));
+    items.forEach((item, offset) => {
+      frames.splice(start + offset, 0, item.canvas);
+      durations.splice(start + offset, 0, Math.max(1, Math.round(Number(item.exposure) || 1)));
+    });
+    if (layer) {
+      const shift = items.length;
+      const moved = (layer.keyframes || []).map((keyframe) => ({
+        ...keyframe,
+        frame: keyframe.frame >= start ? keyframe.frame + shift : keyframe.frame,
+      }));
+      items.forEach((item, offset) => {
+        if (item.transform) moved.push({ frame: start + offset, ...item.transform });
+      });
+      layer.keyframes = moved.sort((a, b) => a.frame - b.frame);
+      setSublayerFrames(clip, layer, frames.map(frameData));
+      setSublayerDurations(clip, layer, durations);
+      clip.duration = Math.max(Number(clip.duration) || 0, clipTimelineDuration(clip));
+      syncClipTimeSeconds(clip);
+    }
+    return { first: start, last: start + items.length - 1 };
+  }
+  function pushFrameClipboard(indexes) {
+    const clip = activeClip();
+    const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    if (!layer) return 0;
+    const durations = getSublayerDurations(clip, layer);
+    const items = indexes
+      .filter((index) => index >= 0 && index < frames.length)
+      .map((index) => ({
+        canvas: cloneSingleCanvas(frames[index]),
+        exposure: Math.max(1, Math.round(durations[index] || 1)),
+        transform: keyframeTransformAt(layer, index),
+      }));
+    if (!items.length) return 0;
+    frameClipboard = { frames: items, fps, width: W, height: H, copiedAt: Date.now() };
+    syncFrameSelectionUI();
+    return items.length;
+  }
+  function copySelectedFrames() {
+    if (!editableTimelineLayer()) return notify('Abre primero un clip de animación o referencia');
+    const count = pushFrameClipboard(frameSelectionIndexes());
+    if (!count) return notify('No hay fotogramas para copiar');
+    notify(`${count} fotograma${count === 1 ? '' : 's'} copiado${count === 1 ? '' : 's'}`);
+    return count;
+  }
+  function cutSelectedFrames() {
+    if (!editableTimelineLayer()) return notify('Abre primero un clip de animación o referencia');
+    const selected = frameSelectionIndexes();
+    if (selected.length >= frames.length) return notify('Debe quedar al menos un fotograma');
+    const count = pushFrameClipboard(selected);
+    if (!count) return notify('No hay fotogramas para cortar');
+    deleteSelectedFrames({ silent: true });
+    notify(`${count} fotograma${count === 1 ? '' : 's'} cortado${count === 1 ? '' : 's'}`);
+    return count;
+  }
+  function pasteFrames() {
+    const clip = activeClip();
+    const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    if (!layer) return notify('Abre primero un clip de animación o referencia');
+    if (!frameClipboard?.frames?.length) return notify('Copia o corta fotogramas primero');
+    const durations = getSublayerDurations(clip, layer);
+    let remainingBudget = clipFrameBudget(clip) - durations.reduce((sum, value) => sum + value, 0);
+    let remainingSlots = MAX_DRAWING_FRAMES - frames.length;
+    const accepted = [];
+    for (const entry of frameClipboard.frames) {
+      if (remainingSlots < 1 || remainingBudget < 1) break;
+      const exposure = Math.max(1, Math.min(120, Math.round(Number(entry.exposure) || 1), Math.floor(remainingBudget)));
+      if (exposure < 1) break;
+      remainingBudget -= exposure;
+      remainingSlots -= 1;
+      accepted.push({ entry, exposure });
+    }
+    if (!accepted.length) return notify('El clip ya alcanzó su límite de fotogramas');
+    const items = accepted.map(({ entry, exposure }) => ({
+      canvas: scaleCanvasToProject(entry.canvas),
+      exposure,
+      transform: entry.transform,
+    }));
+    pushHistory(true);
+    const result = insertFramesAt(current + 1, items);
+    current = result.first;
+    selectedStretchFrames = new Set(items.map((_, offset) => result.first + offset));
+    lastFrameAnchor = result.first;
+    activeStretchBarFrame = null;
+    keyframeDraft = null;
+    keyframeDraftKey = '';
+    syncFramePlaybackPosition();
+    drawMain();
+    syncFrameData();
+    renderClips();
+    persist();
+    notify(items.length < accepted.length || items.length < frameClipboard.frames.length
+      ? `${items.length} fotograma${items.length === 1 ? '' : 's'} pegado${items.length === 1 ? '' : 's'}; el resto no cabía en el clip`
+      : `${items.length} fotograma${items.length === 1 ? '' : 's'} pegado${items.length === 1 ? '' : 's'}`);
+    return items.length;
+  }
+  function duplicateSelectedFrames() {
+    const clip = activeClip();
+    const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    if (!layer) return notify('Abre primero un clip de animación o referencia');
+    const selected = frameSelectionIndexes();
+    const durations = getSublayerDurations(clip, layer);
+    let remainingBudget = clipFrameBudget(clip) - durations.reduce((sum, value) => sum + value, 0);
+    let remainingSlots = MAX_DRAWING_FRAMES - frames.length;
+    const items = [];
+    for (const index of selected) {
+      if (remainingSlots < 1 || remainingBudget < 1) break;
+      const exposure = Math.max(1, Math.min(120, Math.round(durations[index] || 1), Math.floor(remainingBudget)));
+      if (exposure < 1) break;
+      remainingBudget -= exposure;
+      remainingSlots -= 1;
+      items.push({ canvas: cloneSingleCanvas(frames[index]), exposure, transform: keyframeTransformAt(layer, index) });
+    }
+    if (!items.length) return notify('El clip ya alcanzó su límite de fotogramas');
+    pushHistory(true);
+    const result = insertFramesAt(Math.min(selected[selected.length - 1] + 1, frames.length), items);
+    current = result.first;
+    selectedStretchFrames = new Set(items.map((_, offset) => result.first + offset));
+    lastFrameAnchor = result.first;
+    activeStretchBarFrame = null;
+    keyframeDraft = null;
+    keyframeDraftKey = '';
+    syncFramePlaybackPosition();
+    drawMain();
+    syncFrameData();
+    renderClips();
+    persist();
+    notify(`${items.length} fotograma${items.length === 1 ? '' : 's'} duplicado${items.length === 1 ? '' : 's'}`);
+    return items.length;
+  }
+  function deleteSelectedFrames(options = {}) {
+    const clip = activeClip();
+    const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    const selected = frameSelectionIndexes();
+    if (selected.length >= frames.length) return notify('Debe quedar al menos un fotograma');
+    const durations = layer ? getSublayerDurations(clip, layer) : frames.map(() => 1);
+    pushHistory(true);
+    const removed = new Set(selected);
+    [...selected].sort((a, b) => b - a).forEach((index) => {
+      frames.splice(index, 1);
+      durations.splice(index, 1);
+    });
+    const nextIndex = Math.max(0, Math.min(selected[0], frames.length - 1));
+    if (layer) {
+      layer.keyframes = (layer.keyframes || [])
+        .filter((keyframe) => !removed.has(keyframe.frame))
+        .map((keyframe) => ({
+          ...keyframe,
+          frame: keyframe.frame - selected.filter((index) => index < keyframe.frame).length,
+        }));
+      setSublayerFrames(clip, layer, frames.map(frameData));
+      setSublayerDurations(clip, layer, durations);
+      clip.duration = Math.max(1, Math.min(Number(clip.duration) || 1, Math.max(1, clipTimelineDuration(clip))));
+      syncClipTimeSeconds(clip);
+    }
+    current = nextIndex;
+    selectedStretchFrames = new Set([current]);
+    lastFrameAnchor = current;
+    activeStretchBarFrame = null;
+    keyframeDraft = null;
+    keyframeDraftKey = '';
+    syncFramePlaybackPosition();
+    drawMain();
+    syncFrameData();
+    renderClips();
+    persist();
+    if (!options.silent) notify(`${selected.length} fotograma${selected.length === 1 ? '' : 's'} eliminado${selected.length === 1 ? '' : 's'}`);
+    return selected.length;
+  }
+  function selectAllFrames() {
+    if (!editableTimelineLayer()) return notify('Abre primero un clip de animación o referencia');
+    selectedStretchFrames = new Set(frames.map((_, index) => index));
+    lastFrameAnchor = 0;
+    syncFrameData();
+    notify(`${frames.length} fotograma${frames.length === 1 ? '' : 's'} seleccionado${frames.length === 1 ? '' : 's'}`);
+  }
+  function clearFrameSelection() {
+    selectedStretchFrames = new Set([current]);
+    lastFrameAnchor = current;
+    syncFrameData();
   }
   function refreshStretchFrameSelectionLabel() {
     const selected = [...selectedStretchFrames].sort((a, b) => a - b);
@@ -2542,14 +2817,53 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       : `Exposición aplicada a ${targetLabel}`);
   }
 
+  function brushIsAvailable(style) {
+    if (style === 'solid') return true;
+    if (!betaPreferences.brushesEnabled) return false;
+    if (style === 'storyboard') return betaPreferences.brushStoryboard;
+    if (style === 'graphite') return betaPreferences.brushGraphite;
+    if (style === 'shading') return betaPreferences.brushShading;
+    return false;
+  }
+  function activeBrushStyle() {
+    return brushIsAvailable(brushStyle) ? brushStyle : 'solid';
+  }
+  function syncBrushPresetAvailability() {
+    $('#brushPresets')?.querySelectorAll('[data-beta-brush]').forEach((button) => {
+      button.hidden = !brushIsAvailable(button.dataset.betaBrush);
+    });
+  }
+  function syncQuickBrush() {
+    const style = activeBrushStyle();
+    const toolLabels = { brush: 'Pincel', eraser: 'Borrador', fill: 'Relleno', moveFrame: 'Mover', shape: 'Forma' };
+    const name = $('#quickBrushName');
+    if (name) name.textContent = tool === 'brush' ? (BETA_BRUSH_LABELS[style] || 'Pincel') : (toolLabels[tool] || 'Pincel');
+    const badge = $('#quickBrushBadge');
+    if (badge) badge.hidden = tool !== 'brush' || style === 'solid';
+    const icon = $('#quickBrushIcon');
+    if (icon) {
+      if (tool === 'eraser') icon.textContent = '⌫';
+      else if (tool === 'fill') icon.textContent = '◈';
+      else if (tool === 'moveFrame') icon.textContent = '⤢';
+      else if (tool === 'shape') icon.textContent = '／';
+      else icon.textContent = style === 'storyboard' ? '▤' : style === 'shading' ? '◍' : '✳';
+    }
+    $('#brushQuickbar')?.classList.toggle('is-beta', style !== 'solid');
+    [$('#brushPreview'), $('#brushPreviewLarge')].forEach((element) => {
+      if (element) element.dataset.style = style;
+    });
+  }
   function updateBrushPreview() {
-    const diameter = Math.max(3, Math.min(42, size * 1.5));
+    const style = activeBrushStyle();
+    const diameter = Math.max(3, Math.min(42, size * (style === 'shading' ? 1.8 : 1.5)));
     const previews = [$('#brushPreview'), $('#brushPreviewLarge')];
     previews.forEach((element) => {
       if (!element) return;
       element.style.width = `${diameter}px`;
       element.style.height = `${diameter}px`;
-      element.style.background = color;
+      element.style.background = style === 'shading'
+        ? `radial-gradient(circle, ${color} 0%, ${color}00 72%)`
+        : color;
       element.style.opacity = opacity;
       element.style.borderRadius = brushTip === 'round' ? '50%' : '2px';
     });
@@ -2565,8 +2879,6 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if ($('#thicknessLabel')) $('#thicknessLabel').textContent = `${size} px`;
     if ($('#modalSizeValue')) $('#modalSizeValue').textContent = `${size} px`;
     if ($('#opacityRange')) $('#opacityRange').value = Math.round(opacity * 100);
-    if ($('#verticalOpacityRange')) $('#verticalOpacityRange').value = Math.round(opacity * 100);
-    if ($('#verticalOpacityValue')) $('#verticalOpacityValue').value = `${Math.round(opacity * 100)}%`;
     if ($('#modalBrushOpacity')) $('#modalBrushOpacity').value = Math.round(opacity * 100);
     if ($('#opacityValue')) $('#opacityValue').textContent = `${Math.round(opacity * 100)}%`;
     if ($('#modalOpacityValue')) $('#modalOpacityValue').textContent = `${Math.round(opacity * 100)}%`;
@@ -2575,12 +2887,18 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#roundTipBtn')?.classList.toggle('active', brushTip === 'round');
     $('#squareTipBtn')?.classList.toggle('active', brushTip === 'square');
     if ($('#tipName')) $('#tipName').textContent = brushTip === 'round' ? 'Redonda' : 'Cuadrada';
+    syncBrushPresetAvailability();
+    syncQuickBrush();
+    $('#brushPresets')?.querySelectorAll('[data-beta-brush]').forEach((button) => {
+      button.classList.toggle('selected', button.dataset.betaBrush === activeBrushStyle());
+    });
   }
 
   function openBrushSettings() {
     updateBrushPreview();
     $('#brushSettingsModal').hidden = false;
   }
+  $('#quickAdjustBtn').addEventListener('click', openBrushSettings);
   $('#closeBrushSettings').addEventListener('click', () => { $('#brushSettingsModal').hidden = true; });
   $('#brushSettingsModal').addEventListener('click', (event) => {
     if (event.target.id === 'brushSettingsModal') event.currentTarget.hidden = true;
@@ -2603,19 +2921,23 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   $('#roundTipBtn').addEventListener('click', () => { brushTip = 'round'; updateBrushPreview(); persist(); });
   $('#squareTipBtn').addEventListener('click', () => { brushTip = 'square'; updateBrushPreview(); persist(); });
   const brushPresets = {
-    pencil: { size: 3, opacity: 0.74, smoothing: 0.34, tip: 'round' },
-    ink: { size: 5, opacity: 1, smoothing: 0.48, tip: 'round' },
-    marker: { size: 18, opacity: 0.52, smoothing: 0.08, tip: 'square' },
+    pencil: { size: 3, opacity: 0.74, smoothing: 0.34, tip: 'round', style: 'solid' },
+    ink: { size: 5, opacity: 1, smoothing: 0.48, tip: 'round', style: 'solid' },
+    marker: { size: 18, opacity: 0.52, smoothing: 0.08, tip: 'square', style: 'solid' },
+    storyboard: { size: 20, opacity: 0.62, smoothing: 0.1, tip: 'square', style: 'storyboard' },
+    graphite: { size: 5, opacity: 0.82, smoothing: 0.4, tip: 'round', style: 'graphite' },
+    shading: { size: 30, opacity: 0.4, smoothing: 0.2, tip: 'round', style: 'shading' },
   };
   $('#brushPresets').addEventListener('click', (event) => {
     const button = event.target.closest('[data-preset]');
     if (!button) return;
     const preset = brushPresets[button.dataset.preset];
-    if (!preset) return;
+    if (!preset || button.hidden) return;
     size = preset.size;
     opacity = preset.opacity;
     smoothing = preset.smoothing;
     brushTip = preset.tip;
+    brushStyle = preset.style || 'solid';
     $('#brushPresets').querySelectorAll('button').forEach((item) => item.classList.toggle('selected', item === button));
     updateBrushPreview();
     persist();
@@ -2693,6 +3015,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     };
     $('#currentToolIcon').textContent = labels[tool]?.[0] || '✳';
     $('#currentToolName').textContent = labels[tool]?.[1] || 'Pincel';
+    syncQuickBrush();
     art.style.cursor = tool === 'eraser' ? 'cell' : tool === 'moveFrame' ? 'move' : 'crosshair';
     if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
     else drawMain();
@@ -2913,7 +3236,104 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     context.globalAlpha = opacity;
   }
 
+  function colorWithAlpha(value, alpha) {
+    const hex = /^#[0-9a-f]{6}$/i.test(value) ? value : '#26252b';
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
+  }
+  function shadingStamp() {
+    const radius = Math.max(9, Math.round(size * 1.9));
+    const key = `${color}|${radius}`;
+    if (brushStampCache?.key === key) return brushStampCache;
+    const stamp = document.createElement('canvas');
+    stamp.width = radius * 2;
+    stamp.height = radius * 2;
+    const g = stamp.getContext('2d');
+    const gradient = g.createRadialGradient(radius, radius, 0, radius, radius, radius);
+    gradient.addColorStop(0, colorWithAlpha(color, 0.5));
+    gradient.addColorStop(0.55, colorWithAlpha(color, 0.22));
+    gradient.addColorStop(1, colorWithAlpha(color, 0));
+    g.fillStyle = gradient;
+    g.beginPath();
+    g.arc(radius, radius, radius, 0, Math.PI * 2);
+    g.fill();
+    brushStampCache = { key, radius, stamp };
+    return brushStampCache;
+  }
+  function drawShadingSegment(from, to) {
+    const { radius, stamp } = shadingStamp();
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const step = Math.max(2, radius * 0.32);
+    const steps = Math.max(1, Math.ceil(distance / step));
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = Math.max(0.02, Math.min(1, opacity));
+    for (let index = 0; index <= steps; index += 1) {
+      const t = index / steps;
+      const x = from.x + (to.x - from.x) * t;
+      const y = from.y + (to.y - from.y) * t;
+      ctx.drawImage(stamp, x - radius, y - radius, radius * 2, radius * 2);
+    }
+    ctx.restore();
+  }
+  function drawGraphiteSegment(from, to) {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const length = Math.hypot(dx, dy) || 1;
+    const nx = -dy / length;
+    const ny = dx / length;
+    const spread = Math.max(0.8, size * 0.42);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = color;
+    ctx.globalCompositeOperation = 'source-over';
+    for (let pass = 0; pass < 3; pass += 1) {
+      const offset = (Math.random() - 0.5) * spread;
+      ctx.globalAlpha = Math.max(0.02, opacity * (0.18 + pass * 0.07));
+      ctx.lineWidth = Math.max(0.8, size * (0.22 + pass * 0.1));
+      ctx.beginPath();
+      ctx.moveTo(from.x + nx * offset, from.y + ny * offset);
+      ctx.lineTo(to.x + nx * offset + (Math.random() - 0.5) * size * 0.16, to.y + ny * offset);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = Math.max(0.02, opacity * 0.55);
+    ctx.lineWidth = Math.max(0.8, size * 0.18);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+  function drawStoryboardSegment(from, to) {
+    ctx.save();
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+    ctx.strokeStyle = color;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = Math.max(0.02, opacity * 0.34);
+    ctx.lineWidth = Math.max(2, size * 2.1);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    ctx.globalAlpha = Math.max(0.02, opacity * 0.8);
+    ctx.lineWidth = Math.max(0.8, size * 0.13);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    ctx.restore();
+  }
   function drawSegment(from, to) {
+    if (tool === 'brush') {
+      const style = activeBrushStyle();
+      if (style === 'shading') { drawShadingSegment(from, to); return; }
+      if (style === 'graphite') { drawGraphiteSegment(from, to); return; }
+      if (style === 'storyboard') { drawStoryboardSegment(from, to); return; }
+    }
     ctx.save();
     setStrokeStyle(ctx);
     if (tool === 'eraser') {
@@ -3154,25 +3574,24 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     pushHistory();
     startPoint = point(event);
     previousPoint = startPoint;
-    if (tool === 'brush' || tool === 'eraser') {
+    if (tool === 'brush') {
+      if (activeBrushStyle() === 'solid' && brushTip === 'square') {
+        ctx.save();
+        ctx.globalAlpha = opacity;
+        ctx.fillStyle = color;
+        ctx.fillRect(startPoint.x - size / 2, startPoint.y - size / 2, size, size);
+        ctx.restore();
+      } else {
+        drawSegment(startPoint, { x: startPoint.x + 0.01, y: startPoint.y });
+      }
+    } else if (tool === 'eraser') {
       ctx.save();
       setStrokeStyle(ctx);
-      if (tool === 'eraser') {
-        ctx.globalCompositeOperation = 'destination-out';
-        ctx.globalAlpha = 1;
-      }
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.globalAlpha = 1;
       ctx.beginPath();
-      if (tool === 'brush' && brushTip === 'square') {
-        ctx.rect(startPoint.x - size / 2, startPoint.y - size / 2, size, size);
-      } else {
-        ctx.arc(startPoint.x, startPoint.y, size / 2, 0, Math.PI * 2);
-      }
-      if (tool === 'eraser') ctx.fill();
-      else {
-        ctx.fillStyle = color;
-        ctx.globalAlpha = opacity;
-        ctx.fill();
-      }
+      ctx.arc(startPoint.x, startPoint.y, size / 2, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
   }
@@ -3337,19 +3756,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   });
   $('#opacityRange').addEventListener('input', (event) => {
     opacity = Number(event.target.value) / 100;
-    $('#verticalOpacityRange').value = String(Math.round(opacity * 100));
-    $('#verticalOpacityValue').value = `${Math.round(opacity * 100)}%`;
     updateBrushPreview();
     persist();
   });
   $('#verticalColorBtn').addEventListener('click', openColorPicker);
-  $('#verticalOpacityRange').addEventListener('input', (event) => {
-    opacity = Number(event.target.value) / 100;
-    $('#opacityRange').value = event.target.value;
-    $('#verticalOpacityValue').value = `${event.target.value}%`;
-    updateBrushPreview();
-    persist();
-  });
   function hexToHsv(hex) {
     const value = hex.replace('#', '');
     const r = parseInt(value.slice(0, 2), 16) / 255;
@@ -3435,15 +3845,19 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   function openColorPicker() {
     colorBeforePicker = color;
+    paletteEditMode = false;
     setColorTab('picker');
+    renderSavedColorPalette();
     $('#colorModal').hidden = false;
     $('#hexInput').value = color.toUpperCase();
     drawSaturationValue();
     renderColorRecents();
   }
-  function closeColorPicker(restore = false) {
-    if (restore) updateColor(colorBeforePicker);
+  function closeColorPicker() {
+    if (color !== colorBeforePicker) rememberColor(color);
+    else persist();
     $('#colorModal').hidden = true;
+    notify('Color aplicado');
   }
   function renderColorRecents() {
     const container = $('#colorRecents');
@@ -3460,18 +3874,49 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     });
   }
   let savedColorPalette = [];
+  function persistSavedColorPalette() {
+    try { localStorage.setItem('cinnamon-color-palette-v1', JSON.stringify(savedColorPalette)); } catch (error) { /* optional convenience */ }
+  }
+  function removeSavedPaletteColor(value) {
+    savedColorPalette = savedColorPalette.filter((item) => item !== value);
+    persistSavedColorPalette();
+    renderSavedColorPalette();
+    notify('Color quitado de Mi paleta');
+  }
   function renderSavedColorPalette() {
     const container = $('#savedColorPalette');
     container.replaceChildren();
+    container.classList.toggle('editing', paletteEditMode);
     savedColorPalette.forEach((value) => {
       const swatch = document.createElement('button');
       swatch.type = 'button';
+      swatch.dataset.color = value;
       swatch.style.setProperty('--swatch', value);
-      swatch.title = value.toUpperCase();
-      swatch.setAttribute('aria-label', `Seleccionar ${value.toUpperCase()}`);
-      swatch.addEventListener('click', () => updateColor(value, true));
+      swatch.title = paletteEditMode ? `Quitar ${value.toUpperCase()}` : value.toUpperCase();
+      swatch.setAttribute('aria-label', paletteEditMode ? `Quitar ${value.toUpperCase()} de Mi paleta` : `Seleccionar ${value.toUpperCase()}`);
+      swatch.addEventListener('click', () => {
+        if (paletteEditMode) removeSavedPaletteColor(value);
+        else updateColor(value, true);
+      });
       container.appendChild(swatch);
     });
+    syncPaletteEditMode();
+  }
+  function setPaletteEditMode(active) {
+    paletteEditMode = Boolean(active) && savedColorPalette.length > 0;
+    renderSavedColorPalette();
+    if (paletteEditMode) notify('Toca un color para quitarlo de Mi paleta');
+  }
+  function syncPaletteEditMode() {
+    const button = $('#editSavedPalette');
+    const hint = $('#paletteEditHint');
+    if (!button) return;
+    if (!savedColorPalette.length) paletteEditMode = false;
+    button.textContent = paletteEditMode ? 'Listo' : 'Editar';
+    button.setAttribute('aria-pressed', String(paletteEditMode));
+    button.disabled = savedColorPalette.length === 0;
+    $('#savedColorPalette')?.classList.toggle('editing', paletteEditMode);
+    if (hint) hint.hidden = !paletteEditMode;
   }
   function setColorTab(tab) {
     const modal = $('#colorModal');
@@ -3485,19 +3930,19 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   document.querySelectorAll('.color-tab').forEach((button) => button.addEventListener('click', () => setColorTab(button.dataset.colorTab)));
   $('#saveColorToPalette').addEventListener('click', () => {
     savedColorPalette = [color, ...savedColorPalette.filter((value) => value !== color)].slice(0, 24);
-    try { localStorage.setItem('cinnamon-color-palette-v1', JSON.stringify(savedColorPalette)); } catch (error) { /* optional convenience */ }
+    persistSavedColorPalette();
     renderSavedColorPalette();
     setColorTab('palette');
     notify('Color guardado en Mi paleta');
   });
+  $('#editSavedPalette').addEventListener('click', () => setPaletteEditMode(!paletteEditMode));
   $('#savedColorPalette').addEventListener('contextmenu', (event) => {
     const swatch = event.target.closest('button');
     if (!swatch) return;
     event.preventDefault();
-    const value = getComputedStyle(swatch).getPropertyValue('--swatch').trim();
-    savedColorPalette = savedColorPalette.filter((item) => item !== value);
-    try { localStorage.setItem('cinnamon-color-palette-v1', JSON.stringify(savedColorPalette)); } catch (error) { /* optional convenience */ }
-    renderSavedColorPalette();
+    event.stopPropagation();
+    const value = swatch.dataset.color || getComputedStyle(swatch).getPropertyValue('--swatch').trim();
+    if (value) removeSavedPaletteColor(value);
   });
   $('#colorSwatch').addEventListener('click', openColorPicker);
   $('#colorPicker').addEventListener('input', (event) => updateColor(event.target.value, true));
@@ -3544,11 +3989,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (/^#[0-9a-f]{6}$/i.test(value)) updateColor(value);
   });
   $('#hexInput').addEventListener('change', () => rememberColor(color));
-  $('#applyColor').addEventListener('click', () => closeColorPicker());
-  $('#cancelColor').addEventListener('click', () => closeColorPicker(true));
-  $('#closeColorModal').addEventListener('click', () => closeColorPicker(true));
+  $('#closeColorModal').addEventListener('click', () => closeColorPicker());
   $('#colorModal').addEventListener('click', (event) => {
-    if (event.target.id === 'colorModal') closeColorPicker(true);
+    if (event.target.id === 'colorModal') closeColorPicker();
   });
   $('#clearRecentColors').addEventListener('click', () => {
     colorRecents = [];
@@ -3617,6 +4060,32 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     persist();
     notify('Fotograma eliminado');
   });
+
+  $('#frameActionsBtn').addEventListener('click', (event) => {
+    event.stopPropagation();
+    setFrameActionsMenu($('#frameActionsMenu').hidden);
+  });
+  $('#frameActionsMenu').addEventListener('click', (event) => {
+    const action = event.target.closest('button');
+    if (!action) return;
+    setFrameActionsMenu(false);
+  });
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest('.frame-actions-wrap')) setFrameActionsMenu(false);
+  });
+  $('#frameSelectAllBtn').addEventListener('click', selectAllFrames);
+  $('#frameSelectAllBarBtn').addEventListener('click', selectAllFrames);
+  $('#frameCopyBtn').addEventListener('click', copySelectedFrames);
+  $('#frameCopyMenuBtn').addEventListener('click', copySelectedFrames);
+  $('#frameCutBtn').addEventListener('click', cutSelectedFrames);
+  $('#frameCutMenuBtn').addEventListener('click', cutSelectedFrames);
+  $('#framePasteBtn').addEventListener('click', pasteFrames);
+  $('#framePasteMenuBtn').addEventListener('click', pasteFrames);
+  $('#frameDuplicateSelectionBtn').addEventListener('click', duplicateSelectedFrames);
+  $('#frameDuplicateMenuBtn').addEventListener('click', duplicateSelectedFrames);
+  $('#frameDeleteSelectionBtn').addEventListener('click', () => deleteSelectedFrames());
+  $('#frameDeleteMenuBtn').addEventListener('click', () => deleteSelectedFrames());
+  $('#frameSelectionCloseBtn').addEventListener('click', clearFrameSelection);
 
   $('#clipsTool').addEventListener('click', openClips);
   $('#clipsMenuBtn').addEventListener('click', openClips);
@@ -4712,7 +5181,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     return {
       format: 'lig-animation-project', version: 1, id: activeProjectId, name: projectName,
       width: W, height: H, fps, current, fillTolerance, activeClipId, activeSublayerId, stretchFrameEnabled: true,
-      brush: { size, opacity, smoothing, tip: brushTip, color }, frames: frames.map(frameData),
+      brush: { size, opacity, smoothing, tip: brushTip, color, style: brushStyle }, frames: frames.map(frameData),
       clips: clips.map(cloneClipRecord),
       resourceGroups: cloneResourceGroups(resourceGroups),
     };
@@ -4732,13 +5201,14 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
 
   function defaultBrushSettings() {
-    return { size: 5, opacity: 1, smoothing: 0.18, tip: 'round', color: '#26252b' };
+    return { size: 5, opacity: 1, smoothing: 0.18, tip: 'round', color: '#26252b', style: 'solid' };
   }
   function applyProjectBrush(settings = {}) {
     size = Math.max(1, Math.min(80, Number(settings.size) || 5));
     opacity = Math.max(0.01, Math.min(1, Number(settings.opacity) || 1));
     smoothing = Math.max(0, Math.min(0.8, Number(settings.smoothing ?? 0.18)));
     brushTip = settings.tip === 'square' ? 'square' : 'round';
+    brushStyle = BRUSH_STYLES.includes(settings.style) ? settings.style : 'solid';
     updateColor(/^#[0-9a-f]{6}$/i.test(settings.color || '') ? settings.color : '#26252b');
     updateBrushPreview();
   }
@@ -4814,6 +5284,17 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       list.appendChild(card);
     });
   }
+  function resetEditorScroll() {
+    const scrollers = [
+      document.scrollingElement, document.documentElement, document.body,
+      $('#projectsModal'), $('#projectList'), document.querySelector('.projects-modal'),
+      document.querySelector('.editor-column'), $('#stageWrap'),
+    ];
+    scrollers.forEach((element) => { if (element) element.scrollTop = 0; });
+    requestAnimationFrame(() => {
+      scrollers.forEach((element) => { if (element) element.scrollTop = 0; });
+    });
+  }
   function openProjects() {
     if (isPlaying) stopPlayback();
     persist();
@@ -4827,13 +5308,24 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#betaOnionOpacity').value = String(betaPreferences.onionOpacity);
     $('#betaOnionOpacityLabel').textContent = `${betaPreferences.onionOpacity}%`;
     $('#betaLoopEnabled').checked = betaPreferences.loopPlayback;
-    document.querySelectorAll('.beta-detail-setting').forEach((row) => row.classList.toggle('disabled', !betaPreferences.onionEnabled));
+    ['#betaOnionCount', '#betaOnionOpacity'].forEach((selector) => {
+      $(selector)?.closest('.beta-setting-row')?.classList.toggle('disabled', !betaPreferences.onionEnabled);
+    });
+    if ($('#betaBrushesEnabled')) $('#betaBrushesEnabled').checked = betaPreferences.brushesEnabled;
+    if ($('#betaBrushStoryboard')) $('#betaBrushStoryboard').checked = betaPreferences.brushStoryboard;
+    if ($('#betaBrushGraphite')) $('#betaBrushGraphite').checked = betaPreferences.brushGraphite;
+    if ($('#betaBrushShading')) $('#betaBrushShading').checked = betaPreferences.brushShading;
+    $('#betaBrushOptions')?.classList.toggle('disabled', !betaPreferences.brushesEnabled);
+    syncBrushPresetAvailability();
+    syncQuickBrush();
   }
   function saveBetaSettings() {
     try { localStorage.setItem('cinnamon-beta-settings-v1', JSON.stringify(betaPreferences)); } catch (error) { /* optional convenience */ }
     syncBetaSettings();
+    updateBrushPreview();
     drawOnion();
     if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
+    persist();
   }
   let settingsOpenedFromHome = false;
   $('#betaSettingsBtn').addEventListener('click', () => {
@@ -4846,6 +5338,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   $('#betaOnionCount').addEventListener('input', (event) => { betaPreferences.onionFrames = Math.max(1, Math.min(3, Number(event.target.value) || 1)); saveBetaSettings(); });
   $('#betaOnionOpacity').addEventListener('input', (event) => { betaPreferences.onionOpacity = Math.max(5, Math.min(50, Number(event.target.value) || 18)); saveBetaSettings(); });
   $('#betaLoopEnabled').addEventListener('change', (event) => { betaPreferences.loopPlayback = event.target.checked; saveBetaSettings(); });
+  $('#betaBrushesEnabled').addEventListener('change', (event) => { betaPreferences.brushesEnabled = event.target.checked; saveBetaSettings(); });
+  $('#betaBrushStoryboard').addEventListener('change', (event) => { betaPreferences.brushStoryboard = event.target.checked; saveBetaSettings(); });
+  $('#betaBrushGraphite').addEventListener('change', (event) => { betaPreferences.brushGraphite = event.target.checked; saveBetaSettings(); });
+  $('#betaBrushShading').addEventListener('change', (event) => { betaPreferences.brushShading = event.target.checked; saveBetaSettings(); });
   $('#closeProjectSettings').addEventListener('click', () => {
     $('#projectSettingsModal').hidden = true;
     if (settingsOpenedFromHome) { settingsOpenedFromHome = false; openProjects(); }
@@ -4864,12 +5360,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   $('#leaveProjectBtn').addEventListener('click', leaveProject);
   $('#changeProjectBtn').addEventListener('click', leaveProject);
   $('#exitEditorBtn').addEventListener('click', leaveProject);
-  $('#closeProjects').addEventListener('click', () => { $('#projectsModal').hidden = true; });
+  $('#closeProjects').addEventListener('click', () => { $('#projectsModal').hidden = true; resetEditorScroll(); });
   async function activateProject(id) {
     const record = projects.find((project) => project.id === id);
     if (!record) return;
     if (id === activeProjectId) {
       $('#projectsModal').hidden = true;
+      resetEditorScroll();
       return;
     }
     persist();
@@ -4899,6 +5396,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (!frames.length) frames = [blankFrame()];
       current = Math.max(0, Math.min(Number(layer.current ?? loadedClip.current) || 0, frames.length - 1));
     }
+    lastFrameAnchor = current;
+    selectedStretchFrames = new Set([current]);
     const loadedLayer = isEditableClip(loadedClip) ? activeSublayer(loadedClip) : null;
     framePlaybackCursor = loadedLayer ? sublayerFrameStartTime(loadedClip, loadedLayer, current) : current;
     globalPlaybackFrame = (Number(loadedClip?.start) || 0) + (loadedClip?.type === 'animation' ? framePlaybackCursor : 0);
@@ -4917,6 +5416,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     renderClips();
     renderProjectList();
     $('#projectsModal').hidden = true;
+    resetEditorScroll();
     resetCameraView();
     persist();
   }
@@ -4955,9 +5455,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       return;
     }
     persist();
+    setProjectCanvasSize(width, height);
     const record = newProjectRecord(name, [blankFrame()], createProjectFps);
-    record.width = width;
-    record.height = height;
     projects.push(record);
     closeCreateProject();
     await activateProject(record.id);
@@ -5046,6 +5545,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     notify('Proyecto renombrado');
   }
   $('#renameBtn').addEventListener('click', () => renameProject(activeProjectId));
+  $('#renameActiveProjectBtn').addEventListener('click', () => renameProject(activeProjectId));
 
   $('#importProjectBtn').addEventListener('click', () => $('#projectFileInput').click());
   $('#projectFileInput').addEventListener('change', async (event) => {
@@ -5121,7 +5621,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const savedGlobalSeconds = Number(state.globalPlaybackSeconds);
     globalPlaybackFrame = Number.isFinite(savedGlobalSeconds) ? savedGlobalSeconds * fps
       : Number.isFinite(Number(state.globalPlaybackFrame)) ? Number(state.globalPlaybackFrame) : globalPlaybackFrame;
-    selectedStretchFrames = new Set(state.selectedStretchFrames || []);
+    selectedStretchFrames = new Set(state.selectedStretchFrames || [current]);
+    lastFrameAnchor = current;
     if (layer) {
       setSublayerFrames(clip, layer, frames.map(frameData));
       if (Array.isArray(state.frameDurationSeconds)) setSublayerDurationsFromSeconds(clip, layer, state.frameDurationSeconds, fps);
@@ -5479,11 +5980,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       $('#resourcesModal').hidden = true;
       $('#shapeMenu').hidden = true;
       $('#exportMenu').hidden = true;
+      setFrameActionsMenu(false);
       if (activeStretchBarFrame !== null) {
         activeStretchBarFrame = null;
         syncFrameData();
       }
-      if (!$('#colorModal').hidden) closeColorPicker(true);
+      if (!$('#colorModal').hidden) closeColorPicker();
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
       event.preventDefault();
@@ -5500,6 +6002,24 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       openProjects();
       return;
     }
+    if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+      const command = event.key.toLowerCase();
+      if (timelineMode === 'frames' && ['c', 'x', 'v', 'd', 'a'].includes(command)) {
+        event.preventDefault();
+        if (command === 'c') copySelectedFrames();
+        else if (command === 'x') cutSelectedFrames();
+        else if (command === 'v') pasteFrames();
+        else if (command === 'd') duplicateSelectedFrames();
+        else selectAllFrames();
+        return;
+      }
+    }
+    if (timelineMode === 'frames' && (event.key === 'Delete' || event.key === 'Backspace')) {
+      event.preventDefault();
+      deleteSelectedFrames();
+      return;
+    }
+    if (event.key === 'Escape' && selectedStretchFrames.size > 1) clearFrameSelection();
     if (event.code === 'Space') {
       event.preventDefault();
       if (!spaceDown) {
@@ -5758,6 +6278,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
           onionFrames: Math.max(1, Math.min(3, Number(storedBeta.onionFrames) || 1)),
           onionOpacity: Math.max(5, Math.min(50, Number(storedBeta.onionOpacity) || 18)),
           loopPlayback: storedBeta.loopPlayback !== false,
+          brushesEnabled: storedBeta.brushesEnabled === true,
+          brushStoryboard: storedBeta.brushStoryboard !== false,
+          brushGraphite: storedBeta.brushGraphite !== false,
+          brushShading: storedBeta.brushShading !== false,
         };
       }
     } catch (error) { colorRecents = []; savedColorPalette = []; }
@@ -5813,6 +6337,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     });
   }
   window.addEventListener('resize', handleViewportResize);
+  window.addEventListener('resize', () => setFrameActionsMenu(false));
   window.addEventListener('orientationchange', handleViewportResize);
   if (typeof ResizeObserver === 'function' && $('#stageWrap')) {
     new ResizeObserver(handleViewportResize).observe($('#stageWrap'));
