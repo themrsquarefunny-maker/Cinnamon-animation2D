@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Lig Animación 2D</string>
-    <string name="title_activity_main">Lig Animación 2D</string>
+    <string name="app_name">Cinnamon-animation2D</string>
+    <string name="title_activity_main">Cinnamon-animation2D</string>
     <string name="package_name">com.lig.animation2d</string>
     <string name="custom_url_scheme">com.lig.animation2d</string>
 </resources>

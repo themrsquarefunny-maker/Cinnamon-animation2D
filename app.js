@@ -4,8 +4,8 @@ import { Share } from '@capacitor/share';
 import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality, canEncodeAudio, canEncodeVideo } from 'mediabunny';
 
 (() => {
-  const W = 1280;
-  const H = 720;
+  let W = 1280;
+  let H = 720;
   const MAX_DRAWING_FRAMES = 2400;
   const MAX_TIMELINE_SECONDS = 200;
   const STORAGE_KEY = 'lig-projects-v1';
@@ -32,6 +32,25 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   const sbctx = sublayerBelowCanvas.getContext('2d');
   const sactx = sublayerAboveCanvas.getContext('2d');
   const pctx = preview.getContext('2d');
+  function setProjectCanvasSize(width, height) {
+    W = Math.max(64, Math.min(4096, Math.round(Number(width) || 1280)));
+    H = Math.max(64, Math.min(4096, Math.round(Number(height) || 720)));
+    [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview].forEach((canvas) => {
+      canvas.width = W;
+      canvas.height = H;
+    });
+    const stage = $('#canvasStage');
+    if (stage) {
+      stage.style.setProperty('--canvas-aspect', `${W} / ${H}`);
+      stage.style.aspectRatio = `${W} / ${H}`;
+    }
+    const caption = $('.stage-caption > span:last-child');
+    if (caption) {
+      const gcd = (a, b) => b ? gcd(b, a % b) : a;
+      const ratio = gcd(W, H);
+      caption.innerHTML = `${W} × ${H} px <span class="caption-separator">·</span> ${W / ratio}:${H / ratio}`;
+    }
+  }
 
   let projects = [];
   let activeProjectId = '';
@@ -92,6 +111,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let startPoint = null;
   let previousPoint = null;
   let onionOn = false;
+  let betaPreferences = { onionEnabled: false, onionFrames: 1, onionOpacity: 18, loopPlayback: true };
   let isPlaying = false;
   let playTimer = 0;
   let playbackClock = null;
@@ -783,7 +803,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (!clip) return;
     const layer = timelineMode === 'frames' && isEditableClip(clip) ? activeSublayer(clip) : null;
     $('#activeClipTitle').textContent = layer ? `${clip.name} · ${layer.name}` : clip.name;
-    $('#activeClipType').textContent = `CLIP DE ${clipTypeName(clip.type)}${layer ? ' · SUBCAPA' : ''}`;
+    $('#activeClipType').textContent = `CLIP DE ${clipTypeName(clip.type)}${layer ? ' · CAPA' : ''}`;
     $('#artCanvas').style.visibility = '';
     $('#onionCanvas').style.visibility = '';
     $('#previewCanvas').style.visibility = '';
@@ -871,6 +891,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (isEditableClip(selected) && frames.length) saveActiveClipFrames();
     const lastAnimation = selected?.type === 'animation' ? selected : clips.find((clip) => clip.type === 'animation');
     project.name = projectName;
+    project.width = W;
+    project.height = H;
     project.fps = fps;
     project.current = Number(lastAnimation?.current) || 0;
     project.frames = lastAnimation?.frames || (frames.length ? frames.map(frameData) : []);
@@ -1088,23 +1110,30 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   function drawOnion() {
     octx.clearRect(0, 0, W, H);
     if (!onionOn || frames.length < 2) return;
-    if (current > 0) {
-      octx.save();
-      octx.globalAlpha = 0.18;
-      octx.drawImage(frames[current - 1], 0, 0);
-      octx.globalCompositeOperation = 'source-atop';
-      octx.fillStyle = '#f37c65';
-      octx.fillRect(0, 0, W, H);
-      octx.restore();
-    }
-    if (current < frames.length - 1) {
-      octx.save();
-      octx.globalAlpha = 0.12;
-      octx.drawImage(frames[current + 1], 0, 0);
-      octx.globalCompositeOperation = 'source-atop';
-      octx.fillStyle = '#5c9bea';
-      octx.fillRect(0, 0, W, H);
-      octx.restore();
+    const neighborCount = betaPreferences.onionEnabled ? betaPreferences.onionFrames : 1;
+    const baseAlpha = betaPreferences.onionEnabled ? betaPreferences.onionOpacity / 100 : 18;
+    for (let distance = neighborCount; distance >= 1; distance -= 1) {
+      const previous = frames[current - distance];
+      const next = frames[current + distance];
+      const alpha = (baseAlpha / 100) / distance;
+      if (previous) {
+        octx.save();
+        octx.globalAlpha = alpha;
+        octx.drawImage(previous, 0, 0);
+        octx.globalCompositeOperation = 'source-atop';
+        octx.fillStyle = '#f37c65';
+        octx.fillRect(0, 0, W, H);
+        octx.restore();
+      }
+      if (next) {
+        octx.save();
+        octx.globalAlpha = alpha * 0.72;
+        octx.drawImage(next, 0, 0);
+        octx.globalCompositeOperation = 'source-atop';
+        octx.fillStyle = '#5c9bea';
+        octx.fillRect(0, 0, W, H);
+        octx.restore();
+      }
     }
   }
 
@@ -1266,10 +1295,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       const title = document.createElement('strong');
       title.textContent = clip.name;
       const meta = document.createElement('span');
-      const sublayerCount = isEditableClip(clip) ? getClipSublayers(clip).length : 0;
-      const targetCount = clip.type === 'motion' ? (clip.targets || []).length : 0;
       const durationLabel = clip.type === 'motion' ? formatTimelineSeconds(duration) : `${duration}f (${formatTimelineSeconds(duration)})`;
-      meta.textContent = `${clipTypeName(clip.type)} · ${durationLabel} · Capa ${layer + 1}${sublayerCount > 1 ? ` · ${sublayerCount} subcapas` : ''}${clip.type === 'motion' ? ` · ${targetCount} capas` : ''}`;
+      meta.textContent = `${clipTypeName(clip.type)} · ${durationLabel}`;
       copy.append(title, meta);
       const actions = document.createElement('span');
       actions.className = 'clip-layer-actions';
@@ -1605,8 +1632,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     list.replaceChildren();
     if (!isEditableClip(clip)) return;
     const layers = getClipSublayers(clip);
-    $('#sublayersTitle').textContent = `Subcapas · ${clip.name}`;
-    $('#sublayerCountLabel').textContent = `${layers.length} ${layers.length === 1 ? 'subcapa' : 'subcapas'}`;
+    $('#sublayersTitle').textContent = `Capas · ${clip.name}`;
+    $('#sublayerCountLabel').textContent = `${layers.length} ${layers.length === 1 ? 'capa' : 'capas'}`;
     [...layers].reverse().forEach((layer) => {
       const order = layers.indexOf(layer);
       const card = document.createElement('article');
@@ -1641,13 +1668,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         return button;
       };
       actions.append(
-        makeAction('visibility', layer.visible ? 'Ocultar subcapa' : 'Mostrar subcapa', layer.visible ? '◉' : '○'),
-        makeAction('lock', layer.locked ? 'Desbloquear subcapa' : 'Bloquear subcapa', layer.locked ? '🔒' : '🔓'),
-        makeAction('duplicate', 'Duplicar subcapa', '▣'),
-        makeAction('up', 'Subir subcapa', '↑', order === layers.length - 1),
-        makeAction('down', 'Bajar subcapa', '↓', order === 0),
-        makeAction('rename', 'Renombrar subcapa', '✎'),
-        makeAction('delete', 'Eliminar subcapa', '×', layers.length <= 1),
+        makeAction('visibility', layer.visible ? 'Ocultar capa' : 'Mostrar capa', layer.visible ? '◉' : '○'),
+        makeAction('lock', layer.locked ? 'Desbloquear capa' : 'Bloquear capa', layer.locked ? '🔒' : '🔓'),
+        makeAction('duplicate', 'Duplicar capa', '▣'),
+        makeAction('up', 'Subir capa', '↑', order === layers.length - 1),
+        makeAction('down', 'Bajar capa', '↓', order === 0),
+        makeAction('rename', 'Renombrar capa', '✎'),
+        makeAction('delete', 'Eliminar capa', '×', layers.length <= 1),
       );
       const opacityControl = document.createElement('label');
       opacityControl.className = 'sublayer-opacity';
@@ -1746,7 +1773,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   async function removeSublayer(id) {
     const clip = activeClip();
     const layers = getClipSublayers(clip);
-    if (layers.length <= 1) return notify('Debe quedar al menos una subcapa');
+    if (layers.length <= 1) return notify('Debe quedar al menos una capa');
     const index = layers.findIndex((layer) => layer.id === id);
     if (index < 0) return;
     const removed = layers[index];
@@ -1781,7 +1808,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   function renameSublayer(id) {
     const layer = getClipSublayers(activeClip()).find((item) => item.id === id);
     if (!layer) return;
-    const name = prompt('Nombre de la subcapa', layer.name);
+    const name = prompt('Nombre de la capa', layer.name);
     if (!name || !name.trim()) return;
     layer.name = name.trim();
     renderClips();
@@ -1864,7 +1891,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (!allTargets.length) {
       const empty = document.createElement('p');
       empty.className = 'motion-empty';
-      empty.textContent = 'Añade primero un clip de animación para poder agrupar sus subcapas.';
+      empty.textContent = 'Añade primero un clip de animación para poder agrupar sus capas.';
       container.appendChild(empty);
     }
     allTargets.forEach((target) => {
@@ -2538,6 +2565,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if ($('#thicknessLabel')) $('#thicknessLabel').textContent = `${size} px`;
     if ($('#modalSizeValue')) $('#modalSizeValue').textContent = `${size} px`;
     if ($('#opacityRange')) $('#opacityRange').value = Math.round(opacity * 100);
+    if ($('#verticalOpacityRange')) $('#verticalOpacityRange').value = Math.round(opacity * 100);
+    if ($('#verticalOpacityValue')) $('#verticalOpacityValue').value = `${Math.round(opacity * 100)}%`;
     if ($('#modalBrushOpacity')) $('#modalBrushOpacity').value = Math.round(opacity * 100);
     if ($('#opacityValue')) $('#opacityValue').textContent = `${Math.round(opacity * 100)}%`;
     if ($('#modalOpacityValue')) $('#modalOpacityValue').textContent = `${Math.round(opacity * 100)}%`;
@@ -3308,6 +3337,16 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   });
   $('#opacityRange').addEventListener('input', (event) => {
     opacity = Number(event.target.value) / 100;
+    $('#verticalOpacityRange').value = String(Math.round(opacity * 100));
+    $('#verticalOpacityValue').value = `${Math.round(opacity * 100)}%`;
+    updateBrushPreview();
+    persist();
+  });
+  $('#verticalColorBtn').addEventListener('click', openColorPicker);
+  $('#verticalOpacityRange').addEventListener('input', (event) => {
+    opacity = Number(event.target.value) / 100;
+    $('#opacityRange').value = event.target.value;
+    $('#verticalOpacityValue').value = `${event.target.value}%`;
     updateBrushPreview();
     persist();
   });
@@ -3362,6 +3401,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#hexInput').value = color.toUpperCase();
     $('#colorSwatch span').style.background = color;
     $('#selectedColorChip').style.background = color;
+    $('#verticalColorChip').style.background = color;
     updateBrushPreview();
     if (!$('#colorModal').hidden) drawSaturationValue();
     if (remember) rememberColor(color);
@@ -3395,6 +3435,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   function openColorPicker() {
     colorBeforePicker = color;
+    setColorTab('picker');
     $('#colorModal').hidden = false;
     $('#hexInput').value = color.toUpperCase();
     drawSaturationValue();
@@ -3418,6 +3459,46 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       container.appendChild(swatch);
     });
   }
+  let savedColorPalette = [];
+  function renderSavedColorPalette() {
+    const container = $('#savedColorPalette');
+    container.replaceChildren();
+    savedColorPalette.forEach((value) => {
+      const swatch = document.createElement('button');
+      swatch.type = 'button';
+      swatch.style.setProperty('--swatch', value);
+      swatch.title = value.toUpperCase();
+      swatch.setAttribute('aria-label', `Seleccionar ${value.toUpperCase()}`);
+      swatch.addEventListener('click', () => updateColor(value, true));
+      container.appendChild(swatch);
+    });
+  }
+  function setColorTab(tab) {
+    const modal = $('#colorModal');
+    modal.dataset.colorTab = tab;
+    document.querySelectorAll('.color-tab').forEach((button) => {
+      const active = button.dataset.colorTab === tab;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-selected', String(active));
+    });
+  }
+  document.querySelectorAll('.color-tab').forEach((button) => button.addEventListener('click', () => setColorTab(button.dataset.colorTab)));
+  $('#saveColorToPalette').addEventListener('click', () => {
+    savedColorPalette = [color, ...savedColorPalette.filter((value) => value !== color)].slice(0, 24);
+    try { localStorage.setItem('cinnamon-color-palette-v1', JSON.stringify(savedColorPalette)); } catch (error) { /* optional convenience */ }
+    renderSavedColorPalette();
+    setColorTab('palette');
+    notify('Color guardado en Mi paleta');
+  });
+  $('#savedColorPalette').addEventListener('contextmenu', (event) => {
+    const swatch = event.target.closest('button');
+    if (!swatch) return;
+    event.preventDefault();
+    const value = getComputedStyle(swatch).getPropertyValue('--swatch').trim();
+    savedColorPalette = savedColorPalette.filter((item) => item !== value);
+    try { localStorage.setItem('cinnamon-color-palette-v1', JSON.stringify(savedColorPalette)); } catch (error) { /* optional convenience */ }
+    renderSavedColorPalette();
+  });
   $('#colorSwatch').addEventListener('click', openColorPicker);
   $('#colorPicker').addEventListener('input', (event) => updateColor(event.target.value, true));
   $('#nativeColorButton').addEventListener('click', () => $('#colorPicker').click());
@@ -4254,7 +4335,15 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (timelineMode === 'clips') {
       const length = timelineLength();
       const loopSeconds = Math.max(1 / fps, length / fps);
-      const positionSeconds = (playbackClock.startFrame / fps + elapsedSeconds) % loopSeconds;
+      const rawPosition = playbackClock.startFrame / fps + elapsedSeconds;
+      if (!betaPreferences.loopPlayback && rawPosition >= loopSeconds) {
+        globalPlaybackFrame = length;
+        renderComposition(globalPlaybackFrame, false);
+        updateTimelineTimeInput(globalPlaybackFrame);
+        stopPlayback();
+        return;
+      }
+      const positionSeconds = betaPreferences.loopPlayback ? rawPosition % loopSeconds : rawPosition;
       globalPlaybackFrame = positionSeconds * fps;
       renderComposition(globalPlaybackFrame, false);
       updateTimelineTimeInput(globalPlaybackFrame);
@@ -4262,7 +4351,17 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       const selected = activeClip();
       const layer = activeSublayer(selected);
       const clipDuration = Math.max(sublayerTimelineDuration(selected, layer), Number(selected?.duration) || 1);
-      framePlaybackCursor = (playbackClock.startCursor + elapsedSeconds * fps) % clipDuration;
+      const rawCursor = playbackClock.startCursor + elapsedSeconds * fps;
+      if (!betaPreferences.loopPlayback && rawCursor >= clipDuration) {
+        framePlaybackCursor = Math.max(0, clipDuration - Number.EPSILON);
+        current = sublayerFrameIndexAtTime(selected, layer, framePlaybackCursor);
+        if (isEditableClip(selected)) globalPlaybackFrame = (Number(selected.start) || 0) + framePlaybackCursor;
+        drawMain();
+        updatePlaybackFrameView();
+        stopPlayback();
+        return;
+      }
+      framePlaybackCursor = betaPreferences.loopPlayback ? rawCursor % clipDuration : rawCursor;
       current = sublayerFrameIndexAtTime(selected, layer, framePlaybackCursor);
       if (isEditableClip(selected)) globalPlaybackFrame = (Number(selected.start) || 0) + framePlaybackCursor;
       drawMain();
@@ -4621,7 +4720,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   async function exportProjectFile() {
     if (exportInProgress) return;
     const content = JSON.stringify(currentProjectFile());
-    const name = numberedExportName('lig.json', 'proyecto');
+    const name = numberedExportName('cinnamon.json', 'proyecto');
     try {
       await deliverExport(name, new Blob([content], { type: 'application/json' }), 'application/json', 'file');
     } catch (error) {
@@ -4649,7 +4748,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const savedFrames = cappedFrames.map(frameData);
     const clip = makeAnimationClip('Animación 1', cappedFrames);
     return {
-      id, name, fps: projectFps, current: 0, brush: defaultBrushSettings(), stretchFrameEnabled: false,
+      id, name, width: W, height: H, fps: projectFps, current: 0, brush: defaultBrushSettings(), stretchFrameEnabled: false,
       frames: [...savedFrames], clips: [clip], activeClipId: clip.id, activeSublayerId: clip.activeSublayerId, updatedAt: Date.now(),
     };
   }
@@ -4685,7 +4784,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       title.textContent = project.name;
       const meta = document.createElement('span');
       const frameCount = project.id === activeProjectId ? frames.length : (project.frames?.length || 1);
-      meta.textContent = `${frameCount} ${frameCount === 1 ? 'fotograma' : 'fotogramas'} · ${project.id === activeProjectId ? 'Abierto' : `${project.fps || 12} fps`}`;
+      meta.textContent = `${frameCount} ${frameCount === 1 ? 'fotograma' : 'fotogramas'} · ${project.width || 1280} × ${project.height || 720} px · ${project.fps || 12} fps`;
       details.append(title, meta);
       main.append(preview, details);
       main.addEventListener('click', () => activateProject(project.id));
@@ -4721,9 +4820,40 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     renderProjectList();
     $('#projectsModal').hidden = false;
   }
-  $('#closeProjectSettings').addEventListener('click', () => { $('#projectSettingsModal').hidden = true; });
+  function syncBetaSettings() {
+    $('#betaOnionEnabled').checked = betaPreferences.onionEnabled;
+    $('#betaOnionCount').value = String(betaPreferences.onionFrames);
+    $('#betaOnionCountLabel').textContent = String(betaPreferences.onionFrames);
+    $('#betaOnionOpacity').value = String(betaPreferences.onionOpacity);
+    $('#betaOnionOpacityLabel').textContent = `${betaPreferences.onionOpacity}%`;
+    $('#betaLoopEnabled').checked = betaPreferences.loopPlayback;
+    document.querySelectorAll('.beta-detail-setting').forEach((row) => row.classList.toggle('disabled', !betaPreferences.onionEnabled));
+  }
+  function saveBetaSettings() {
+    try { localStorage.setItem('cinnamon-beta-settings-v1', JSON.stringify(betaPreferences)); } catch (error) { /* optional convenience */ }
+    syncBetaSettings();
+    drawOnion();
+    if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
+  }
+  let settingsOpenedFromHome = false;
+  $('#betaSettingsBtn').addEventListener('click', () => {
+    settingsOpenedFromHome = true;
+    $('#projectsModal').hidden = true;
+    syncBetaSettings();
+    $('#projectSettingsModal').hidden = false;
+  });
+  $('#betaOnionEnabled').addEventListener('change', (event) => { betaPreferences.onionEnabled = event.target.checked; saveBetaSettings(); });
+  $('#betaOnionCount').addEventListener('input', (event) => { betaPreferences.onionFrames = Math.max(1, Math.min(3, Number(event.target.value) || 1)); saveBetaSettings(); });
+  $('#betaOnionOpacity').addEventListener('input', (event) => { betaPreferences.onionOpacity = Math.max(5, Math.min(50, Number(event.target.value) || 18)); saveBetaSettings(); });
+  $('#betaLoopEnabled').addEventListener('change', (event) => { betaPreferences.loopPlayback = event.target.checked; saveBetaSettings(); });
+  $('#closeProjectSettings').addEventListener('click', () => {
+    $('#projectSettingsModal').hidden = true;
+    if (settingsOpenedFromHome) { settingsOpenedFromHome = false; openProjects(); }
+  });
   $('#projectSettingsModal').addEventListener('click', (event) => {
-    if (event.target.id === 'projectSettingsModal') event.currentTarget.hidden = true;
+    if (event.target.id !== 'projectSettingsModal') return;
+    event.currentTarget.hidden = true;
+    if (settingsOpenedFromHome) { settingsOpenedFromHome = false; openProjects(); }
   });
   function leaveProject() {
     persist();
@@ -4744,6 +4874,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     }
     persist();
     stopPlayback();
+    setProjectCanvasSize(record.width || 1280, record.height || 720);
     const sequence = ++loadSequence;
     const incoming = await Promise.all((record.frames || []).map(restoreData));
     if (sequence !== loadSequence) return;
@@ -4793,12 +4924,42 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     syncFpsControls();
     updateTimelineTimeInput(globalPlaybackFrame, true);
   }
-  $('#newProjectBtn').addEventListener('click', async () => {
-    const name = prompt('Nombre del proyecto', 'Nuevo proyecto');
-    if (!name || !name.trim()) return;
+  let createProjectFps = 12;
+  function updateCreateFps() {
+    $('#createFpsValue').textContent = `${createProjectFps} FPS`;
+    $('#createFpsDown').disabled = createProjectFps <= 1;
+    $('#createFpsUp').disabled = createProjectFps >= 60;
+  }
+  $('#newProjectBtn').addEventListener('click', () => {
+    createProjectFps = fps;
+    $('#createProjectName').value = 'Mi animación';
+    $('#createCanvasWidth').value = W;
+    $('#createCanvasHeight').value = H;
+    updateCreateFps();
+    $('#createProjectModal').hidden = false;
+    $('#createProjectName').focus();
+  });
+  $('#createFpsDown').addEventListener('click', () => { createProjectFps = Math.max(1, createProjectFps - 1); updateCreateFps(); });
+  $('#createFpsUp').addEventListener('click', () => { createProjectFps = Math.min(60, createProjectFps + 1); updateCreateFps(); });
+  function closeCreateProject() { $('#createProjectModal').hidden = true; }
+  $('#closeCreateProject').addEventListener('click', closeCreateProject);
+  $('#cancelCreateProject').addEventListener('click', closeCreateProject);
+  $('#createProjectModal').addEventListener('click', (event) => { if (event.target.id === 'createProjectModal') closeCreateProject(); });
+  $('#confirmCreateProject').addEventListener('click', async () => {
+    const name = $('#createProjectName').value.trim();
+    const width = Number($('#createCanvasWidth').value);
+    const height = Number($('#createCanvasHeight').value);
+    if (!name) { $('#createProjectName').focus(); notify('Escribe un nombre para el proyecto'); return; }
+    if (!Number.isInteger(width) || width < 64 || width > 4096 || !Number.isInteger(height) || height < 64 || height > 4096) {
+      notify('El lienzo debe medir entre 64 y 4096 px por lado');
+      return;
+    }
     persist();
-    const record = newProjectRecord(name.trim());
+    const record = newProjectRecord(name, [blankFrame()], createProjectFps);
+    record.width = width;
+    record.height = height;
     projects.push(record);
+    closeCreateProject();
     await activateProject(record.id);
     renderProjectList();
     notify('Proyecto creado');
@@ -4912,7 +5073,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       notify('Proyecto importado');
     } catch (error) {
       console.error(error);
-      notify('No se pudo importar. Elige un JSON exportado desde Lig.');
+      notify('No se pudo importar. Elige un JSON exportado desde Cinnamon-animation2D.');
     }
   });
 
@@ -4947,7 +5108,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (state.clipId !== (clip?.id || '') || state.sublayerId !== (layer?.id || '')) {
       undoStack = [];
       redoStack = [];
-      return notify('El historial se reinició al cambiar de clip o subcapa');
+      return notify('El historial se reinició al cambiar de clip o capa');
     }
     to.push(captureHistoryState(true));
     from.pop();
@@ -5539,6 +5700,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     return {
       id,
       name: typeof project.name === 'string' && project.name.trim() ? project.name : 'Sin título',
+      width: Math.max(64, Math.min(4096, Math.round(Number(project.width) || 1280))),
+      height: Math.max(64, Math.min(4096, Math.round(Number(project.height) || 720))),
       fps: projectFps,
       current: Number(project.current) || 0,
       fillTolerance: Number.isFinite(Number(project.fillTolerance)) ? Math.max(0, Math.min(100, Number(project.fillTolerance))) : 18,
@@ -5577,6 +5740,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       }
     }
     const record = activeRecord();
+    setProjectCanvasSize(record.width || 1280, record.height || 720);
     projectName = record.name;
     fps = normalizeFps(record.fps);
     fillTolerance = Number.isFinite(Number(record.fillTolerance)) ? Math.max(0, Math.min(100, Number(record.fillTolerance))) : 18;
@@ -5585,8 +5749,21 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     try {
       const savedRecents = JSON.parse(localStorage.getItem('lig-color-recents') || '[]');
       colorRecents = Array.isArray(savedRecents) ? savedRecents.filter((item) => /^#[0-9a-f]{6}$/i.test(item)).slice(0, 10) : [];
-    } catch (error) { colorRecents = []; }
+      const storedPalette = JSON.parse(localStorage.getItem('cinnamon-color-palette-v1') || '[]');
+      savedColorPalette = Array.isArray(storedPalette) ? storedPalette.filter((item) => /^#[0-9a-f]{6}$/i.test(item)).slice(0, 24) : [];
+      const storedBeta = JSON.parse(localStorage.getItem('cinnamon-beta-settings-v1') || 'null');
+      if (storedBeta && typeof storedBeta === 'object') {
+        betaPreferences = {
+          onionEnabled: storedBeta.onionEnabled === true,
+          onionFrames: Math.max(1, Math.min(3, Number(storedBeta.onionFrames) || 1)),
+          onionOpacity: Math.max(5, Math.min(50, Number(storedBeta.onionOpacity) || 18)),
+          loopPlayback: storedBeta.loopPlayback !== false,
+        };
+      }
+    } catch (error) { colorRecents = []; savedColorPalette = []; }
     renderColorRecents();
+    renderSavedColorPalette();
+    syncBetaSettings();
     frames = await Promise.all((record.frames || []).map(restoreData));
     if (!frames.length) frames = [blankFrame()];
     current = Math.max(0, Math.min(Number(record.current) || 0, frames.length - 1));
@@ -5617,6 +5794,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     renderClips();
     persist();
     openProjects();
+    document.body.classList.add('app-ready');
   }
 
   let resizeSyncRaf = 0;
