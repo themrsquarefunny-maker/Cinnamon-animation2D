@@ -4432,7 +4432,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   function setExportStatus(message) {
     const status = $('#exportStatus');
+    const progress = $('.video-export-track');
+    const progressBar = $('#exportProgressBar');
     if (status) status.textContent = message;
+    const percentage = Number(message.match(/(\d+)%/)?.[1] ?? 0);
+    if (progress) progress.setAttribute('aria-valuenow', String(percentage));
+    if (progressBar) progressBar.style.width = `${percentage}%`;
   }
   async function exportPng() {
     if (exportInProgress) return;
@@ -4469,6 +4474,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const pngButton = $('#exportPngBtn');
     const mp4Button = $('#exportMp4Btn');
     [exportButton, pngButton, mp4Button].forEach((button) => { button.disabled = true; });
+    $('#exportMenu').hidden = true;
+    exportButton.setAttribute('aria-expanded', 'false');
+    $('#videoExportModal').hidden = false;
+    setExportStatus('Preparando exportación…');
+    await new Promise((resolve) => requestAnimationFrame(resolve));
     if (isPlaying) stopPlayback();
     saveActiveClipFrames();
     const totalFrames = Math.max(1, Math.ceil(timelineLength()));
@@ -4503,7 +4513,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       for (let frame = 0; frame < totalFrames; frame++) {
         await renderExportFrame(context, frame, true);
         await videoSource.add(frame / exportFps, 1 / exportFps);
-        if (frame % 8 === 0 || frame === totalFrames - 1) {
+        if (frame % 4 === 0 || frame === totalFrames - 1) {
           setExportStatus(`Renderizando MP4 · ${Math.floor((frame + 1) / totalFrames * 100)}%`);
           await new Promise((resolve) => requestAnimationFrame(resolve));
         }
@@ -4538,6 +4548,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       [exportButton, pngButton, mp4Button].forEach((button) => { button.disabled = false; });
       exportInProgress = false;
       setExportStatus('');
+      $('#videoExportModal').hidden = true;
       $('#exportMenu').hidden = true;
       exportButton.setAttribute('aria-expanded', 'false');
     }
