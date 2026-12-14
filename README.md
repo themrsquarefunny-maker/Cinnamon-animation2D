@@ -32,6 +32,10 @@ cd android
 
 El APK quedará en `android/app/build/outputs/apk/debug/app-debug.apk`.
 
+## Investigación de producto
+
+El análisis competitivo de ToonSquid, FlipaClip, ibisPaint, Rough Animator y Procreate Dreams, con la matriz de funciones y el backlog priorizado por fases, está en [`docs/analisis-competencia-2026.md`](docs/analisis-competencia-2026.md).
+
 ## Pruebas
 
 ```bash
