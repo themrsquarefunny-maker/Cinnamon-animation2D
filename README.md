@@ -1,4 +1,4 @@
-# Lig — Estudio de animación 2D
+# Cinnamon-animation2D — Estudio de animación 2D
 
 Prototipo de una aplicación de animación 2D cuadro a cuadro, inspirado en la sencillez de herramientas como ToonSquid. La interfaz se adapta a pantallas pequeñas y puede probarse como web o instalarse en Android. Está construido con HTML, CSS, JavaScript, Vite y Capacitor.
 

@@ -203,8 +203,11 @@
 .palette-edit-hint[hidden] { display: none !important; }
 
 /* 4. Renombrar el proyecto desde Configuración */
+.settings-project-card > div { flex: 1 1 auto; }
 .settings-project-card .settings-project-rename {
+  flex: 0 0 auto;
   margin-left: auto;
+  white-space: nowrap;
   border: 1px solid #3d3e47;
   border-radius: 6px;
   background: #26272e;
