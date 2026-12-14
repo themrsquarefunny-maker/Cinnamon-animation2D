@@ -44,6 +44,7 @@
 .motion-timeline-viewport::-webkit-scrollbar-thumb { border-radius: 8px; background: #454650; }
 
 .shape-tool-wrap, .export-menu-wrap { position: relative; }
+.topbar { position: relative; z-index: 20; }
 .shape-menu, .export-menu {
   position: absolute;
   z-index: 45;
@@ -81,6 +82,15 @@
 .export-status { display: block; min-height: 0; padding: 0 10px; color: #bdbdf1; font: 8px var(--mono); }
 .export-status:empty { display: none; }
 .export-menu .export-status:not(:empty) { padding: 8px 10px 5px; border-top: 1px solid #383943; }
+.video-export-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 20px; background: #0b0c10c9; backdrop-filter: blur(5px); }
+.video-export-overlay[hidden] { display: none !important; }
+.video-export-dialog { width: min(420px, 100%); padding: 28px; border: 1px solid #41424d; border-radius: 14px; background: #202127; box-shadow: 0 24px 80px #000b; }
+.video-export-dialog .modal-kicker { color: #f28a70; font: 10px var(--mono); letter-spacing: .12em; }
+.video-export-dialog h2 { margin: 12px 0 8px; color: #f0eff2; font-size: 20px; }
+.video-export-dialog p { min-height: 20px; margin: 0 0 18px; color: #c7c6d0; font: 11px/1.5 var(--mono); }
+.video-export-track { height: 7px; overflow: hidden; border-radius: 99px; background: #111216; }
+.video-export-track span { display: block; width: 0; height: 100%; border-radius: inherit; background: #f4775d; transition: width .15s ease; }
+.video-export-dialog>small { display: block; margin-top: 14px; color: #92939c; font-size: 11px; line-height: 1.5; }
 
 .stretch-frame-modal, .motion-editor-modal {
   width: min(680px, calc(100% - 28px));
