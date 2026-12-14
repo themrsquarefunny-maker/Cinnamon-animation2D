@@ -784,7 +784,6 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const layer = timelineMode === 'frames' && isEditableClip(clip) ? activeSublayer(clip) : null;
     $('#activeClipTitle').textContent = layer ? `${clip.name} · ${layer.name}` : clip.name;
     $('#activeClipType').textContent = `CLIP DE ${clipTypeName(clip.type)}${layer ? ' · SUBCAPA' : ''}`;
-    $('#videoBetaOverlay').hidden = true;
     $('#artCanvas').style.visibility = '';
     $('#onionCanvas').style.visibility = '';
     $('#previewCanvas').style.visibility = '';
@@ -4418,10 +4417,70 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   }
-  async function shareFile(name, data) {
-    const file = await Filesystem.writeFile({ path: name, data, directory: Directory.Cache });
-    await Share.share({ title: name, text: 'Creado con Lig Animación 2D', files: [file.uri], dialogTitle: 'Compartir archivo' });
+  let exportCounter = 0;
+  let pendingMediaExport = '';
+  function numberedExportName(extension, label) {
+    exportCounter += 1;
+    const timestamp = new Date().toISOString().replace(/\D/g, '').slice(0, 17);
+    const sequence = String(exportCounter).padStart(3, '0');
+    return `${safeFileName(projectName) || 'animacion'}-${label}-${timestamp}-${sequence}.${extension}`;
   }
+  async function shareFile(name, data, dialogTitle = 'Compartir archivo') {
+    const file = await Filesystem.writeFile({ path: name, data, directory: Directory.Cache });
+    await Share.share({ title: name, files: [file.uri], dialogTitle });
+  }
+  async function deliverExport(name, data, mimeType, destination = 'file') {
+    const payload = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
+    if (Capacitor.isNativePlatform()) {
+      if (destination === 'gallery') {
+        const base64 = typeof payload === 'string' && payload.startsWith('data:') ? payload.split(',')[1] : bytesToBase64(payload);
+        await shareFile(name, base64, 'Guardar en la galería');
+        notify('Elige Fotos o Galería para guardar la exportación');
+      } else {
+        const base64 = typeof payload === 'string' && payload.startsWith('data:') ? payload.split(',')[1] : bytesToBase64(payload);
+        await Filesystem.writeFile({ path: name, data: base64, directory: Directory.Documents });
+        notify('Archivo guardado en Documentos');
+      }
+      return;
+    }
+    const blob = data instanceof Blob ? data : (typeof data === 'string' && data.startsWith('data:')
+      ? await (await fetch(data)).blob() : new Blob([data], { type: mimeType }));
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    notify(destination === 'gallery' ? 'Descarga lista; puedes añadirla a tu galería' : 'Archivo descargado');
+  }
+  function openExportDestination(type) {
+    pendingMediaExport = type;
+    $('#exportMenu').hidden = true;
+    $('#exportBtn').setAttribute('aria-expanded', 'false');
+    $('#exportDestinationTitle').textContent = type === 'image' ? 'Guardar imagen' : 'Guardar vídeo';
+    const mediaName = type === 'image' ? 'La imagen' : 'El vídeo';
+    const destinationNote = Capacitor.isNativePlatform()
+      ? 'Se abrirá el selector para elegir Fotos o Galería.'
+      : 'Se descargará el archivo; después podrás añadirlo a tu galería.';
+    $('#exportDestinationDescription').textContent = `${mediaName} recibirá un nombre numerado para conservar tus versiones. ${destinationNote}`;
+    $('#saveToGalleryBtn').querySelector('small').textContent = Capacitor.isNativePlatform()
+      ? 'Elige Fotos o Galería en el menú del dispositivo'
+      : 'Descarga el archivo para añadirlo a tu galería';
+    $('#exportDestinationModal').hidden = false;
+  }
+  async function saveMediaExport(destination) {
+    $('#exportDestinationModal').hidden = true;
+    const type = pendingMediaExport;
+    pendingMediaExport = '';
+    if (type === 'image') await exportPng(destination);
+    if (type === 'video') await exportMp4(destination);
+  }
+  $('#closeExportDestination').addEventListener('click', () => { $('#exportDestinationModal').hidden = true; });
+  $('#exportDestinationModal').addEventListener('click', (event) => {
+    if (event.target.id === 'exportDestinationModal') event.currentTarget.hidden = true;
+  });
+  $('#saveAsFileBtn').addEventListener('click', () => saveMediaExport('file'));
+  $('#saveToGalleryBtn').addEventListener('click', () => saveMediaExport('gallery'));
   function bytesToBase64(value) {
     const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
     let binary = '';
@@ -4439,23 +4498,14 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (progress) progress.setAttribute('aria-valuenow', String(percentage));
     if (progressBar) progressBar.style.width = `${percentage}%`;
   }
-  async function exportPng() {
+  async function exportPng(destination = 'file') {
     if (exportInProgress) return;
     exportInProgress = true;
     const frame = currentCompositeFrame();
-    const name = `${safeFileName(projectName)}-fotograma-${String(Math.floor(frame) + 1).padStart(2, '0')}.png`;
+    const name = numberedExportName('png', `fotograma-${String(Math.floor(frame) + 1).padStart(2, '0')}`);
     try {
       const dataUrl = await exportCompositeData();
-      if (Capacitor.isNativePlatform()) {
-        await shareFile(name, dataUrl.split(',')[1]);
-        notify('Fotograma listo para compartir o guardar');
-      } else {
-        const link = document.createElement('a');
-        link.download = name;
-        link.href = dataUrl;
-        link.click();
-        notify('Fotograma exportado como PNG');
-      }
+      await deliverExport(name, dataUrl, 'image/png', destination);
     } catch (error) {
       console.error(error);
       notify('No se pudo exportar el fotograma');
@@ -4465,7 +4515,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       $('#exportBtn').setAttribute('aria-expanded', 'false');
     }
   }
-  async function exportMp4() {
+  async function exportMp4(destination = 'file') {
     if (exportInProgress) return;
     exportInProgress = true;
     let output = null;
@@ -4525,19 +4575,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       finalized = true;
       const buffer = target.buffer;
       if (!buffer) throw new Error('El MP4 quedó vacío.');
-      const name = `${safeFileName(projectName)}.mp4`;
-      if (Capacitor.isNativePlatform()) {
-        await shareFile(name, bytesToBase64(buffer));
-        notify('MP4 listo para compartir o guardar');
-      } else {
-        const url = URL.createObjectURL(new Blob([buffer], { type: 'video/mp4' }));
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = name;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1500);
-        notify('Animación exportada como MP4');
-      }
+      const name = numberedExportName('mp4', 'animacion');
+      await deliverExport(name, buffer, 'video/mp4', destination);
     } catch (error) {
       console.error('Error al exportar MP4:', error);
       notify(error?.message?.includes('H.264')
@@ -4560,8 +4599,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     menu.hidden = !menu.hidden;
     event.currentTarget.setAttribute('aria-expanded', String(!menu.hidden));
   });
-  $('#exportPngBtn').addEventListener('click', exportPng);
-  $('#exportMp4Btn').addEventListener('click', exportMp4);
+  $('#exportProjectBtn').addEventListener('click', exportProjectFile);
+  $('#exportPngBtn').addEventListener('click', () => openExportDestination('image'));
+  $('#exportMp4Btn').addEventListener('click', () => openExportDestination('video'));
   document.addEventListener('pointerdown', (event) => {
     if (!event.target.closest('.export-menu-wrap')) {
       $('#exportMenu').hidden = true;
@@ -4578,29 +4618,19 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       resourceGroups: cloneResourceGroups(resourceGroups),
     };
   }
-  $('#saveProjectBtn').addEventListener('click', async () => {
+  async function exportProjectFile() {
+    if (exportInProgress) return;
     const content = JSON.stringify(currentProjectFile());
-    const name = `${safeFileName(projectName)}.lig.json`;
-    if (Capacitor.isNativePlatform()) {
-      try {
-        const bytes = new TextEncoder().encode(content);
-        let binary = '';
-        for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-        await shareFile(name, btoa(binary));
-        notify('Proyecto listo para compartir o guardar');
-      } catch (error) {
-        notify('No se pudo compartir el proyecto');
-      }
-    } else {
-      const blob = new Blob([content], { type: 'application/json' });
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(blob);
-      link.download = name;
-      link.click();
-      URL.revokeObjectURL(link.href);
-      notify('Proyecto exportado como JSON');
+    const name = numberedExportName('lig.json', 'proyecto');
+    try {
+      await deliverExport(name, new Blob([content], { type: 'application/json' }), 'application/json', 'file');
+    } catch (error) {
+      console.error(error);
+      notify('No se pudo exportar el proyecto');
     }
-  });
+    $('#exportMenu').hidden = true;
+    $('#exportBtn').setAttribute('aria-expanded', 'false');
+  }
 
   function defaultBrushSettings() {
     return { size: 5, opacity: 1, smoothing: 0.18, tip: 'round', color: '#26252b' };
@@ -4691,11 +4721,6 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     renderProjectList();
     $('#projectsModal').hidden = false;
   }
-  $('#openProjectsBtn').addEventListener('click', openProjects);
-  $('#projectSettingsBtn').addEventListener('click', () => {
-    $('#settingsProjectName').textContent = projectName;
-    $('#projectSettingsModal').hidden = false;
-  });
   $('#closeProjectSettings').addEventListener('click', () => { $('#projectSettingsModal').hidden = true; });
   $('#projectSettingsModal').addEventListener('click', (event) => {
     if (event.target.id === 'projectSettingsModal') event.currentTarget.hidden = true;
@@ -4708,6 +4733,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   $('#leaveProjectBtn').addEventListener('click', leaveProject);
   $('#changeProjectBtn').addEventListener('click', leaveProject);
+  $('#exitEditorBtn').addEventListener('click', leaveProject);
   $('#closeProjects').addEventListener('click', () => { $('#projectsModal').hidden = true; });
   async function activateProject(id) {
     const record = projects.find((project) => project.id === id);
