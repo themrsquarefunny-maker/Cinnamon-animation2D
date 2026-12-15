@@ -8,8 +8,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let H = 720;
   const MAX_DRAWING_FRAMES = 2400;
   const MAX_TIMELINE_SECONDS = 200;
-  const BRUSH_STYLES = ['solid', 'storyboard', 'graphite', 'shading'];
-  const BETA_BRUSH_LABELS = { solid: 'Pincel', storyboard: 'Storyboard', graphite: 'Lápiz real', shading: 'Sombreado' };
+  const BRUSH_STYLES = ['solid', 'storyboard', 'graphite', 'shading', 'calligraphy', 'crayon', 'airbrush', 'technical'];
+  const BETA_BRUSH_LABELS = { solid: 'Pincel', storyboard: 'Storyboard', graphite: 'Lápiz real', shading: 'Sombreado', calligraphy: 'Caligráfico', crayon: 'Cera', airbrush: 'Aerógrafo', technical: 'Técnico' };
   const STORAGE_KEY = 'lig-projects-v1';
   const LEGACY_KEY = 'lig-project';
   const $ = (selector) => document.querySelector(selector);
@@ -120,6 +120,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let onionOn = false;
   let betaPreferences = {
     onionEnabled: false, onionFrames: 1, onionOpacity: 18, loopPlayback: true,
+    onionTintEnabled: true, onionPrevColor: '#f37c65', onionNextColor: '#5c9bea',
     brushesEnabled: false, brushStoryboard: true, brushGraphite: true, brushShading: true,
   };
   let isPlaying = false;
@@ -136,6 +137,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let navigationStart = null;
   let drawPointerId = null;
   let strokeFrameSnapshot = null;
+  let strokeBuffer = null;
+  let strokeBase = null;
+  const videoElements = new Map();
+  const videoSeekResolvers = new Map();
+  let pendingImagePlacement = null;
+  let imagePlacementDrag = null;
   let undoStackBeforeStroke = [];
   let redoStackBeforeStroke = [];
   let gestureHideTimer = null;
@@ -704,6 +711,129 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     image.src = data;
     return image;
   }
+  function videoElementFor(clip) {
+    if (!clip?.mediaData) return null;
+    let video = videoElements.get(clip.id);
+    if (video && video.__cinnamonMedia === clip.mediaData) return video;
+    if (video) {
+      video.pause();
+      video.remove();
+      videoElements.delete(clip.id);
+    }
+    video = document.createElement('video');
+    video.__cinnamonMedia = clip.mediaData;
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.style.display = 'none';
+    video.src = clip.mediaData;
+    video.addEventListener('loadeddata', () => {
+      if (!isPlaying && timelineMode === 'clips') renderComposition(globalPlaybackFrame);
+    });
+    video.addEventListener('seeked', () => {
+      if (!isPlaying && timelineMode === 'clips') renderComposition(globalPlaybackFrame);
+      const resolver = videoSeekResolvers.get(clip.id);
+      if (resolver) { videoSeekResolvers.delete(clip.id); resolver(); }
+    });
+    video.addEventListener('error', () => {
+      const resolver = videoSeekResolvers.get(clip.id);
+      if (resolver) { videoSeekResolvers.delete(clip.id); resolver(); }
+    });
+    document.body.appendChild(video);
+    videoElements.set(clip.id, video);
+    return video;
+  }
+  function videoLocalSeconds(clip, frameNumber) {
+    const localFrames = frameNumber - (Number(clip.start) || 0);
+    if (localFrames < 0 || localFrames >= (Number(clip.duration) || 1)) return -1;
+    return Math.max(0, localFrames / Math.max(1, fps));
+  }
+  function drawVideoClip(context, clip, frameNumber) {
+    const seconds = videoLocalSeconds(clip, frameNumber);
+    if (seconds < 0) return false;
+    const video = videoElementFor(clip);
+    if (!video) return false;
+    if (isPlaying) {
+      video.muted = true;
+      if (Math.abs(video.currentTime - seconds) > 0.35) video.currentTime = seconds;
+      if (video.paused) video.play().catch(() => {});
+    } else {
+      if (!video.paused) video.pause();
+      if (Math.abs(video.currentTime - seconds) > 1 / Math.max(1, fps) * 0.5) video.currentTime = seconds;
+    }
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
+    const scale = Math.min(W / video.videoWidth, H / video.videoHeight);
+    const width = video.videoWidth * scale;
+    const height = video.videoHeight * scale;
+    context.drawImage(video, (W - width) / 2, (H - height) / 2, width, height);
+    return true;
+  }
+  function pauseAllVideos() {
+    videoElements.forEach((video) => video.pause());
+  }
+  function clearVideoElements() {
+    videoElements.forEach((video) => { video.pause(); video.remove(); });
+    videoElements.clear();
+    videoSeekResolvers.clear();
+  }
+  function seekVideoForExport(clip, seconds) {
+    const video = videoElementFor(clip);
+    if (!video) return Promise.resolve();
+    const target = Math.max(0, seconds);
+    if (video.readyState >= 2 && Math.abs(video.currentTime - target) < 0.001) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = 0;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        video.removeEventListener('seeked', finish);
+        video.removeEventListener('loadeddata', finish);
+        video.removeEventListener('loadedmetadata', finish);
+        video.removeEventListener('error', finish);
+        clearTimeout(timer);
+        if (videoSeekResolvers.get(clip.id) === finish) videoSeekResolvers.delete(clip.id);
+        resolve();
+      };
+      timer = setTimeout(finish, 1600);
+      video.addEventListener('seeked', finish, { once: true });
+      video.addEventListener('loadeddata', finish, { once: true });
+      video.addEventListener('loadedmetadata', finish, { once: true });
+      video.addEventListener('error', finish, { once: true });
+      videoSeekResolvers.set(clip.id, finish);
+      try { video.currentTime = target; } catch (error) { finish(); }
+    });
+  }
+  async function drawVideoClipForExport(context, clip, frameNumber) {
+    const seconds = videoLocalSeconds(clip, frameNumber);
+    if (seconds < 0) return;
+    const video = videoElementFor(clip);
+    if (!video) return;
+    video.pause();
+    if (video.readyState < 2) {
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          video.removeEventListener('loadeddata', finish);
+          video.removeEventListener('error', finish);
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, 4000);
+        video.addEventListener('loadeddata', finish, { once: true });
+        video.addEventListener('error', finish, { once: true });
+      });
+    }
+    if (video.readyState < 2) return;
+    await seekVideoForExport(clip, seconds);
+    if (video.readyState < 2 || !video.videoWidth) return;
+    const scale = Math.min(W / video.videoWidth, H / video.videoHeight);
+    const width = video.videoWidth * scale;
+    const height = video.videoHeight * scale;
+    context.drawImage(video, (W - width) / 2, (H - height) / 2, width, height);
+  }
   function drawStaticMedia(includeReference = true, frameNumber = staticReferenceFrame(), skipSublayerId = skippedReferenceSublayer()) {
     bgctx.clearRect(0, 0, W, H);
     refctx.clearRect(0, 0, W, H);
@@ -767,7 +897,23 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     syncClipTimeSeconds(clip);
   }
   function clipTypeName(type) {
-    return ({ animation: 'ANIMACIÓN', motion: 'MOVIMIENTO · KEYFRAMES', video: 'VIDEO · BETA', background: 'FONDO', reference: 'REFERENCIA', audio: 'AUDIO · MP3' })[type] || 'CAPA';
+    return ({ animation: 'ANIMACIÓN', motion: 'MOVIMIENTO · KEYFRAMES', video: 'VIDEO', camera: 'CÁMARA', background: 'FONDO', reference: 'REFERENCIA', audio: 'AUDIO · MP3' })[type] || 'CAPA';
+  }
+  function normalizedCamera(value = {}) {
+    const width = Math.max(0.05, Math.min(1, Number(value.width) || 0.8));
+    const height = Math.max(0.05, Math.min(1, Number(value.height) || 0.8));
+    return {
+      x: Math.max(0, Math.min(1 - width, Number(value.x) || 0.1)),
+      y: Math.max(0, Math.min(1 - height, Number(value.y) || 0.1)),
+      width,
+      height,
+    };
+  }
+  function activeCameraAt(frameNumber) {
+    return clips.filter((clip) => clip.type === 'camera'
+      && frameNumber >= (Number(clip.start) || 0)
+      && frameNumber < (Number(clip.start) || 0) + (Number(clip.duration) || 1))
+      .sort((a, b) => (Number(b.layer) || 0) - (Number(a.layer) || 0))[0] || null;
   }
   function updateFrameEditorControls() {
     const clip = activeClip();
@@ -1077,6 +1223,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     }
   }
   function drawMain() {
+    $('#canvasStage')?.classList.remove('camera-active');
     drawStaticMedia(true, staticReferenceFrame(), skippedReferenceSublayer());
     ctx.clearRect(0, 0, W, H);
     sbctx.clearRect(0, 0, W, H);
@@ -1122,28 +1269,33 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (!onionOn || frames.length < 2) return;
     const neighborCount = betaPreferences.onionEnabled ? betaPreferences.onionFrames : 1;
     const baseAlpha = betaPreferences.onionEnabled ? betaPreferences.onionOpacity / 100 : 0.18;
+    const drawNeighbor = (frame, tintColor, alpha) => {
+      if (!frame) return;
+      if (!betaPreferences.onionTintEnabled) {
+        octx.save();
+        octx.globalAlpha = alpha;
+        octx.drawImage(frame, 0, 0);
+        octx.restore();
+        return;
+      }
+      const layer = makeCanvas();
+      const layerContext = layer.getContext('2d');
+      layerContext.drawImage(frame, 0, 0);
+      layerContext.globalCompositeOperation = 'source-in';
+      layerContext.globalAlpha = 1;
+      layerContext.fillStyle = tintColor;
+      layerContext.fillRect(0, 0, W, H);
+      octx.save();
+      octx.globalAlpha = alpha;
+      octx.drawImage(layer, 0, 0);
+      octx.restore();
+    };
     for (let distance = neighborCount; distance >= 1; distance -= 1) {
       const previous = frames[current - distance];
       const next = frames[current + distance];
       const alpha = baseAlpha / distance;
-      if (previous) {
-        octx.save();
-        octx.globalAlpha = alpha;
-        octx.drawImage(previous, 0, 0);
-        octx.globalCompositeOperation = 'source-atop';
-        octx.fillStyle = '#f37c65';
-        octx.fillRect(0, 0, W, H);
-        octx.restore();
-      }
-      if (next) {
-        octx.save();
-        octx.globalAlpha = alpha * 0.72;
-        octx.drawImage(next, 0, 0);
-        octx.globalCompositeOperation = 'source-atop';
-        octx.fillStyle = '#5c9bea';
-        octx.fillRect(0, 0, W, H);
-        octx.restore();
-      }
+      drawNeighbor(previous, betaPreferences.onionPrevColor || '#f37c65', alpha);
+      drawNeighbor(next, betaPreferences.onionNextColor || '#5c9bea', alpha * 0.72);
     }
   }
 
@@ -1205,13 +1357,14 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
 
   function timelineEndFrame() {
-    const relevant = clips.filter((clip) => ['animation', 'motion', 'video', 'audio'].includes(clip.type));
+    const relevant = clips.filter((clip) => ['animation', 'motion', 'video', 'camera', 'audio'].includes(clip.type));
     if (!relevant.length) return 1;
     return Math.min(timelineFrameLimit(), Math.max(1, ...relevant.map((clip) => {
       const frameCount = isEditableClip(clip) ? clipTimelineDuration(clip) : 1;
       const duration = Number(clip.duration) || frameCount || 1;
       const timedDuration = ['motion', 'video', 'audio'].includes(clip.type)
         ? Math.max(0.001, duration) : Math.max(1, duration);
+      // Camera clips use whole-frame ranges.
       return (Number(clip.start) || 0) + timedDuration;
     })));
   }
@@ -1302,7 +1455,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       card.dataset.clipId = clip.id;
       const icon = document.createElement('span');
       icon.className = 'clip-layer-icon';
-      icon.textContent = ({ animation: '▤', motion: '◇', video: '▶', background: '▧', reference: '◌', audio: '♫' })[clip.type] || '▤';
+      icon.textContent = ({ animation: '▤', motion: '◇', video: '▶', camera: '◉', background: '▧', reference: '◌', audio: '♫' })[clip.type] || '▤';
       const copy = document.createElement('span');
       copy.className = 'clip-layer-copy';
       const title = document.createElement('strong');
@@ -1342,7 +1495,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       remove.title = 'Eliminar clip';
       remove.setAttribute('aria-label', `Eliminar ${clip.name}`);
       remove.textContent = '×';
-      if (['background', 'reference', 'audio'].includes(clip.type)) {
+      if (['background', 'reference', 'audio', 'video'].includes(clip.type)) {
         const changeAsset = document.createElement('button');
         changeAsset.type = 'button';
         changeAsset.dataset.action = 'asset';
@@ -1569,7 +1722,33 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     setTimelineMode('clips');
     renderClips();
     persist();
-    notify('Marcador beta de video añadido');
+    chooseClipAsset(clip);
+    notify('Clip de video creado · elige el archivo');
+  }
+  function addCameraClip() {
+    if (isPlaying) stopPlayback();
+    saveActiveClipFrames();
+    resetFrameEditorContext();
+    const number = clips.filter((clip) => clip.type === 'camera').length + 1;
+    const start = Math.max(0, Math.min(timelineFrameLimit() - 1, Number(globalPlaybackFrame) || 0));
+    const duration = Math.max(1, Math.min(48, timelineFrameLimit() - start));
+    const clip = {
+      id: createId(), name: `Cámara ${number}`, type: 'camera', start,
+      layer: Math.max(1, ...clips.map((item) => (Number(item.layer) || 0) + 1)),
+      duration, camera: normalizedCamera({ x: 0.1, y: 0.1, width: 0.8, height: 0.8 }),
+    };
+    syncClipTimeSeconds(clip);
+    clips.push(clip);
+    activeClipId = clip.id;
+    activeSublayerId = '';
+    setTimelineMode('clips');
+    renderClips();
+    renderComposition(globalPlaybackFrame);
+    $('#clipTypeMenu').hidden = true;
+    $('#clipsModal').hidden = true;
+    openClipSettings(clip.id);
+    persist();
+    notify('Clip Cámara creado · ajusta el área y su duración');
   }
   function addAssetClip(type) {
     if (type === 'reference') return addReferenceClip(true);
@@ -1605,7 +1784,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     pendingAssetType = clip.type;
     const input = $('#clipAssetInput');
     input.value = '';
-    input.accept = clip.type === 'audio' ? 'audio/mpeg,.mp3,audio/*' : 'image/*';
+    input.accept = clip.type === 'audio' ? 'audio/mpeg,.mp3,audio/*'
+      : clip.type === 'video' ? 'video/*,.mp4,.webm,.mov,.m4v' : 'image/*';
     input.click();
   }
   function getKeyframeDraft() {
@@ -2160,7 +2340,19 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const referenceOpacity = Math.max(0.05, Math.min(1, Number(clip.opacity) || 0.26));
     $('#clipSettingsOpacity').value = String(Math.round(referenceOpacity * 100));
     $('#clipSettingsOpacityValue').textContent = `${Math.round(referenceOpacity * 100)}%`;
-    $('#clipSettingsHint').textContent = clip.type === 'motion'
+    const cameraControls = $('#clipCameraControls');
+    cameraControls.hidden = clip.type !== 'camera';
+    if (clip.type === 'camera') {
+      const camera = normalizedCamera(clip.camera);
+      $('#clipCameraWidth').value = String(Math.round(camera.width * 100));
+      $('#clipCameraHeight').value = String(Math.round(camera.height * 100));
+      $('#clipCameraX').value = String(Math.round(camera.x * 100));
+      $('#clipCameraY').value = String(Math.round(camera.y * 100));
+      syncCameraControlLabels();
+    }
+    $('#clipSettingsHint').textContent = clip.type === 'camera'
+      ? 'La cámara solo se muestra durante su rango. Ajusta el área que quieres ver en pantalla.'
+      : clip.type === 'motion'
       ? 'El movimiento conserva sus tiempos y keyframes en segundos aunque cambies los FPS.'
       : isEditableClip(clip) ? 'La duración del dibujo se ajusta a fotogramas completos; el inicio admite decimales.'
         : 'Los tiempos se editan en segundos. También puedes cambiar la pista desde aquí.';
@@ -2194,6 +2386,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       motionTransformDraft = null;
     } else if (isEditableClip(clip)) {
       applyClipDuration(clip, Math.max(1, Math.min(timelineFrameLimit(), Math.round(requestedDuration))));
+    } else if (clip.type === 'camera') {
+      clip.duration = Math.max(1, Math.min(timelineFrameLimit() - nextStart, Math.round(requestedDuration)));
     } else {
       clip.duration = Math.max(0.001, Math.min(timelineFrameLimit() - nextStart, requestedDuration));
     }
@@ -2203,6 +2397,14 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       clip.layer = Math.max(0, Math.min(32, Math.floor(requestedLayer) - 1));
     }
     if (clip.type === 'reference') clip.opacity = Math.max(0.05, Math.min(1, Number($('#clipSettingsOpacity').value) / 100));
+    if (clip.type === 'camera') {
+      clip.camera = normalizedCamera({
+        width: Number($('#clipCameraWidth').value) / 100,
+        height: Number($('#clipCameraHeight').value) / 100,
+        x: Number($('#clipCameraX').value) / 100,
+        y: Number($('#clipCameraY').value) / 100,
+      });
+    }
     const maxPlayhead = timelineLength();
     globalPlaybackFrame = Math.max(0, Math.min(maxPlayhead, globalPlaybackFrame));
     closeClipSettings();
@@ -2221,6 +2423,15 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   $('#clipSettingsOpacity').addEventListener('input', (event) => {
     $('#clipSettingsOpacityValue').textContent = `${event.target.value}%`;
   });
+  function syncCameraControlLabels() {
+    $('#clipCameraWidthValue').textContent = `${$('#clipCameraWidth').value}%`;
+    $('#clipCameraHeightValue').textContent = `${$('#clipCameraHeight').value}%`;
+    $('#clipCameraXValue').textContent = `${$('#clipCameraX').value}%`;
+    $('#clipCameraYValue').textContent = `${$('#clipCameraY').value}%`;
+  }
+  ['#clipCameraWidth', '#clipCameraHeight', '#clipCameraX', '#clipCameraY'].forEach((selector) => {
+    $(selector).addEventListener('input', syncCameraControlLabels);
+  });
 
   async function removeClip(id) {
     if (clips.length <= 1) return notify('Debe quedar al menos un clip');
@@ -2229,6 +2440,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     clips = clips.filter((clip) => clip.id !== id);
     audioElements.get(id)?.pause();
     audioElements.delete(id);
+    videoElements.get(id)?.pause();
+    videoElements.get(id)?.remove();
+    videoElements.delete(id);
     if (activeClipId === id) {
       activeClipId = '';
       const next = clips.find((clip) => clip.type === 'animation') || clips[0];
@@ -2819,6 +3033,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
 
   function brushIsAvailable(style) {
     if (style === 'solid') return true;
+    if (['calligraphy', 'crayon', 'airbrush', 'technical'].includes(style)) return true;
     if (!betaPreferences.brushesEnabled) return false;
     if (style === 'storyboard') return betaPreferences.brushStoryboard;
     if (style === 'graphite') return betaPreferences.brushGraphite;
@@ -2887,6 +3102,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#roundTipBtn')?.classList.toggle('active', brushTip === 'round');
     $('#squareTipBtn')?.classList.toggle('active', brushTip === 'square');
     if ($('#tipName')) $('#tipName').textContent = brushTip === 'round' ? 'Redonda' : 'Cuadrada';
+    $('#brushPresets')?.querySelectorAll('[data-preset]').forEach((button) => {
+      button.classList.toggle('selected', brushPresets[button.dataset.preset]?.style === style);
+    });
     syncBrushPresetAvailability();
     syncQuickBrush();
     $('#brushPresets')?.querySelectorAll('[data-beta-brush]').forEach((button) => {
@@ -2927,6 +3145,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     storyboard: { size: 20, opacity: 0.62, smoothing: 0.1, tip: 'square', style: 'storyboard' },
     graphite: { size: 5, opacity: 0.82, smoothing: 0.4, tip: 'round', style: 'graphite' },
     shading: { size: 30, opacity: 0.4, smoothing: 0.2, tip: 'round', style: 'shading' },
+    calligraphy: { size: 14, opacity: 0.9, smoothing: 0.25, tip: 'square', style: 'calligraphy' },
+    crayon: { size: 10, opacity: 0.72, smoothing: 0.12, tip: 'round', style: 'crayon' },
+    airbrush: { size: 34, opacity: 0.5, smoothing: 0.35, tip: 'round', style: 'airbrush' },
+    technical: { size: 3, opacity: 1, smoothing: 0.55, tip: 'square', style: 'technical' },
   };
   $('#brushPresets').addEventListener('click', (event) => {
     const button = event.target.closest('[data-preset]');
@@ -2938,6 +3160,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     smoothing = preset.smoothing;
     brushTip = preset.tip;
     brushStyle = preset.style || 'solid';
+    if (tool !== 'brush') setTool('brush');
     $('#brushPresets').querySelectorAll('button').forEach((item) => item.classList.toggle('selected', item === button));
     updateBrushPreview();
     persist();
@@ -2968,13 +3191,25 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     openBrushSettings();
     setTimeout(() => { brushHoldTriggered = false; }, 700);
   });
+  function openShapeMenu() {
+    const menu = $('#shapeMenu');
+    if (!menu) return;
+    menu.hidden = false;
+    const rect = shapeToolButton.getBoundingClientRect();
+    const menuWidth = 168;
+    const menuHeight = 132;
+    const left = Math.max(8, Math.min(window.innerWidth - menuWidth - 8, rect.right + 8));
+    const top = Math.max(8, Math.min(window.innerHeight - menuHeight - 8, rect.top));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
   const shapeToolButton = $('#shapeTool');
   shapeToolButton.addEventListener('pointerdown', () => {
     clearTimeout(shapeHoldTimer);
     shapeHoldTriggered = false;
     shapeHoldTimer = setTimeout(() => {
       shapeHoldTriggered = true;
-      $('#shapeMenu').hidden = false;
+      openShapeMenu();
     }, 475);
   });
   shapeToolButton.addEventListener('pointerup', () => {
@@ -2988,8 +3223,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   shapeToolButton.addEventListener('contextmenu', (event) => {
     event.preventDefault();
     shapeHoldTriggered = true;
-    $('#shapeMenu').hidden = false;
+    openShapeMenu();
     setTimeout(() => { shapeHoldTriggered = false; }, 700);
+  });
+  shapeToolButton.addEventListener('click', () => {
+    clearTimeout(shapeHoldTimer);
+    if (shapeHoldTriggered) return;
+    openShapeMenu();
   });
   $('#shapeMenu').addEventListener('click', (event) => {
     const button = event.target.closest('[data-shape]');
@@ -3228,12 +3468,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     }
   }
 
-  function setStrokeStyle(context) {
+  function setStrokeStyle(context, alpha = opacity) {
     context.lineWidth = size;
     context.lineCap = tool === 'brush' && brushTip === 'square' ? 'butt' : 'round';
     context.lineJoin = 'round';
     context.strokeStyle = color;
-    context.globalAlpha = opacity;
+    context.globalAlpha = alpha;
   }
 
   function colorWithAlpha(value, alpha) {
@@ -3262,88 +3502,174 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     brushStampCache = { key, radius, stamp };
     return brushStampCache;
   }
-  function drawShadingSegment(from, to) {
+  function drawShadingSegment(from, to, target = ctx) {
     const { radius, stamp } = shadingStamp();
     const distance = Math.hypot(to.x - from.x, to.y - from.y);
     const step = Math.max(2, radius * 0.32);
     const steps = Math.max(1, Math.ceil(distance / step));
-    ctx.save();
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = Math.max(0.02, Math.min(1, opacity));
+    target.save();
+    target.globalCompositeOperation = 'source-over';
+    target.globalAlpha = 1;
     for (let index = 0; index <= steps; index += 1) {
       const t = index / steps;
       const x = from.x + (to.x - from.x) * t;
       const y = from.y + (to.y - from.y) * t;
-      ctx.drawImage(stamp, x - radius, y - radius, radius * 2, radius * 2);
+      target.drawImage(stamp, x - radius, y - radius, radius * 2, radius * 2);
     }
-    ctx.restore();
+    target.restore();
   }
-  function drawGraphiteSegment(from, to) {
+  function drawGraphiteSegment(from, to, target = ctx) {
     const dx = to.x - from.x;
     const dy = to.y - from.y;
     const length = Math.hypot(dx, dy) || 1;
     const nx = -dy / length;
     const ny = dx / length;
     const spread = Math.max(0.8, size * 0.42);
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = color;
-    ctx.globalCompositeOperation = 'source-over';
+    target.save();
+    target.lineCap = 'round';
+    target.lineJoin = 'round';
+    target.strokeStyle = color;
+    target.globalCompositeOperation = 'source-over';
+    target.globalAlpha = 1;
     for (let pass = 0; pass < 3; pass += 1) {
       const offset = (Math.random() - 0.5) * spread;
-      ctx.globalAlpha = Math.max(0.02, opacity * (0.18 + pass * 0.07));
-      ctx.lineWidth = Math.max(0.8, size * (0.22 + pass * 0.1));
-      ctx.beginPath();
-      ctx.moveTo(from.x + nx * offset, from.y + ny * offset);
-      ctx.lineTo(to.x + nx * offset + (Math.random() - 0.5) * size * 0.16, to.y + ny * offset);
-      ctx.stroke();
+      target.lineWidth = Math.max(0.8, size * (0.16 + pass * 0.08));
+      target.beginPath();
+      target.moveTo(from.x + nx * offset, from.y + ny * offset);
+      target.lineTo(to.x + nx * offset + (Math.random() - 0.5) * size * 0.16, to.y + ny * offset);
+      target.stroke();
     }
-    ctx.globalAlpha = Math.max(0.02, opacity * 0.55);
-    ctx.lineWidth = Math.max(0.8, size * 0.18);
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.lineTo(to.x, to.y);
-    ctx.stroke();
-    ctx.restore();
+    target.lineWidth = Math.max(0.8, size * 0.18);
+    target.beginPath();
+    target.moveTo(from.x, from.y);
+    target.lineTo(to.x, to.y);
+    target.stroke();
+    target.restore();
   }
-  function drawStoryboardSegment(from, to) {
-    ctx.save();
-    ctx.lineCap = 'square';
-    ctx.lineJoin = 'miter';
-    ctx.strokeStyle = color;
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = Math.max(0.02, opacity * 0.34);
-    ctx.lineWidth = Math.max(2, size * 2.1);
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.lineTo(to.x, to.y);
-    ctx.stroke();
-    ctx.globalAlpha = Math.max(0.02, opacity * 0.8);
-    ctx.lineWidth = Math.max(0.8, size * 0.13);
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.lineTo(to.x, to.y);
-    ctx.stroke();
-    ctx.restore();
+  function drawStoryboardSegment(from, to, target = ctx) {
+    target.save();
+    target.lineCap = 'square';
+    target.lineJoin = 'miter';
+    target.strokeStyle = color;
+    target.globalCompositeOperation = 'source-over';
+    target.globalAlpha = 1;
+    target.lineWidth = Math.max(2, size * 2.1);
+    target.beginPath();
+    target.moveTo(from.x, from.y);
+    target.lineTo(to.x, to.y);
+    target.stroke();
+    target.lineWidth = Math.max(0.8, size * 0.13);
+    target.beginPath();
+    target.moveTo(from.x, from.y);
+    target.lineTo(to.x, to.y);
+    target.stroke();
+    target.restore();
+  }
+  function drawCalligraphySegment(from, to, target = ctx) {
+    const angle = (45 + (Number(target.__calligraphyAngle) || 0)) * Math.PI / 180;
+    const nibWidth = Math.max(2, size * 1.4);
+    const nibHeight = Math.max(1, size * 0.32);
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const step = Math.max(1.5, nibHeight * 0.6);
+    const steps = Math.max(1, Math.ceil(distance / step));
+    target.save();
+    target.globalAlpha = 1;
+    target.fillStyle = color;
+    for (let index = 0; index <= steps; index += 1) {
+      const t = index / steps;
+      const x = from.x + (to.x - from.x) * t;
+      const y = from.y + (to.y - from.y) * t;
+      target.save();
+      target.translate(x, y);
+      target.rotate(angle);
+      target.fillRect(-nibWidth / 2, -nibHeight / 2, nibWidth, nibHeight);
+      target.restore();
+    }
+    target.restore();
+  }
+  function drawCrayonSegment(from, to, target = ctx) {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const length = Math.hypot(dx, dy) || 1;
+    const nx = -dy / length;
+    const ny = dx / length;
+    target.save();
+    target.lineCap = 'round';
+    target.strokeStyle = color;
+    target.globalAlpha = 1;
+    for (let pass = 0; pass < 5; pass += 1) {
+      const offset = (Math.random() - 0.5) * size * 0.7;
+      target.lineWidth = Math.max(0.7, size * (0.14 + Math.random() * 0.12));
+      target.beginPath();
+      target.moveTo(from.x + nx * offset, from.y + ny * offset);
+      target.lineTo(to.x + nx * offset + (Math.random() - 0.5) * size * 0.22, to.y + ny * offset);
+      target.stroke();
+    }
+    target.restore();
+  }
+  function drawAirbrushSegment(from, to, target = ctx) {
+    const radius = Math.max(12, Math.round(size * 2.6));
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const step = Math.max(2, radius * 0.22);
+    const steps = Math.max(1, Math.ceil(distance / step));
+    target.save();
+    target.globalAlpha = 1;
+    target.fillStyle = colorWithAlpha(color, 0.055);
+    for (let index = 0; index <= steps; index += 1) {
+      const t = index / steps;
+      const x = from.x + (to.x - from.x) * t;
+      const y = from.y + (to.y - from.y) * t;
+      target.beginPath();
+      target.arc(x, y, radius, 0, Math.PI * 2);
+      target.fill();
+    }
+    target.restore();
+  }
+  function drawTechnicalSegment(from, to, target = ctx) {
+    target.save();
+    target.lineCap = 'square';
+    target.lineJoin = 'miter';
+    target.strokeStyle = color;
+    target.globalAlpha = 1;
+    target.lineWidth = Math.max(1, size);
+    target.beginPath();
+    target.moveTo(from.x, from.y);
+    target.lineTo(to.x, to.y);
+    target.stroke();
+    target.restore();
   }
   function drawSegment(from, to) {
+    const target = tool === 'brush' && strokeBuffer ? strokeBuffer.getContext('2d') : ctx;
     if (tool === 'brush') {
       const style = activeBrushStyle();
-      if (style === 'shading') { drawShadingSegment(from, to); return; }
-      if (style === 'graphite') { drawGraphiteSegment(from, to); return; }
-      if (style === 'storyboard') { drawStoryboardSegment(from, to); return; }
+      if (style === 'shading') { drawShadingSegment(from, to, target); return; }
+      if (style === 'graphite') { drawGraphiteSegment(from, to, target); return; }
+      if (style === 'storyboard') { drawStoryboardSegment(from, to, target); return; }
+      if (style === 'calligraphy') { drawCalligraphySegment(from, to, target); return; }
+      if (style === 'crayon') { drawCrayonSegment(from, to, target); return; }
+      if (style === 'airbrush') { drawAirbrushSegment(from, to, target); return; }
+      if (style === 'technical') { drawTechnicalSegment(from, to, target); return; }
     }
-    ctx.save();
-    setStrokeStyle(ctx);
+    target.save();
+    setStrokeStyle(target, 1);
     if (tool === 'eraser') {
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.globalAlpha = 1;
+      target.globalCompositeOperation = 'destination-out';
+      target.globalAlpha = 1;
     }
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.lineTo(to.x, to.y);
-    ctx.stroke();
+    target.beginPath();
+    target.moveTo(from.x, from.y);
+    target.lineTo(to.x, to.y);
+    target.stroke();
+    target.restore();
+  }
+  function flushStrokePreview() {
+    if (!strokeBase || !strokeBuffer) return;
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(strokeBase, 0, 0);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, opacity));
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(strokeBuffer, 0, 0);
     ctx.restore();
   }
 
@@ -3569,21 +3895,35 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     drawPointerId = event.pointerId;
     strokeFrameSnapshot = makeCanvas();
     strokeFrameSnapshot.getContext('2d').drawImage(frames[current], 0, 0);
+    strokeBuffer = makeCanvas();
+    strokeBase = makeCanvas();
+    strokeBase.getContext('2d').drawImage(art, 0, 0);
     undoStackBeforeStroke = undoStack.slice();
     redoStackBeforeStroke = redoStack.slice();
     pushHistory();
     startPoint = point(event);
     previousPoint = startPoint;
     if (tool === 'brush') {
-      if (activeBrushStyle() === 'solid' && brushTip === 'square') {
-        ctx.save();
-        ctx.globalAlpha = opacity;
-        ctx.fillStyle = color;
-        ctx.fillRect(startPoint.x - size / 2, startPoint.y - size / 2, size, size);
-        ctx.restore();
+      const strokeCtx = strokeBuffer.getContext('2d');
+      const style = activeBrushStyle();
+      if (style === 'solid' && brushTip === 'square') {
+        strokeCtx.save();
+        strokeCtx.globalAlpha = 1;
+        strokeCtx.fillStyle = color;
+        strokeCtx.fillRect(startPoint.x - size / 2, startPoint.y - size / 2, size, size);
+        strokeCtx.restore();
+      } else if (style === 'solid' && brushTip === 'round') {
+        strokeCtx.save();
+        strokeCtx.globalAlpha = 1;
+        strokeCtx.fillStyle = color;
+        strokeCtx.beginPath();
+        strokeCtx.arc(startPoint.x, startPoint.y, size / 2, 0, Math.PI * 2);
+        strokeCtx.fill();
+        strokeCtx.restore();
       } else {
         drawSegment(startPoint, { x: startPoint.x + 0.01, y: startPoint.y });
       }
+      flushStrokePreview();
     } else if (tool === 'eraser') {
       ctx.save();
       setStrokeStyle(ctx);
@@ -3663,6 +4003,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         y: previousPoint.y + (rawLocation.y - previousPoint.y) * (1 - factor),
       };
       drawSegment(previousPoint, location);
+      if (tool === 'brush') flushStrokePreview();
       previousPoint = location;
     } else {
       renderShape(rawLocation);
@@ -3679,12 +4020,15 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     } else {
       const last = point(event);
       if (Math.hypot(last.x - previousPoint.x, last.y - previousPoint.y) > 0.5) drawSegment(previousPoint, last);
+      if (tool === 'brush') flushStrokePreview();
     }
     commitCanvasToCurrentFrame();
     drawMain();
     syncFrameData();
     persist();
     strokeFrameSnapshot = null;
+    strokeBuffer = null;
+    strokeBase = null;
     gestureMode = 'none';
     applyCameraView();
   }
@@ -4107,6 +4451,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   $('#addAnimationClipBtn').addEventListener('click', addAnimationClip);
   $('#addMotionClipBtn').addEventListener('click', addMotionClip);
   $('#addVideoClipBtn').addEventListener('click', addVideoClip);
+  $('#addCameraClipBtn').addEventListener('click', addCameraClip);
   $('#addBackgroundClipBtn').addEventListener('click', () => addAssetClip('background'));
   $('#addReferenceClipBtn').addEventListener('click', () => addReferenceClip(false));
   $('#addReferenceImageClipBtn').addEventListener('click', () => addReferenceClip(true));
@@ -4356,11 +4701,22 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       notify('Selecciona un archivo de audio MP3');
       return;
     }
+    if (type === 'video' && !file.type.startsWith('video/') && !/\.(mp4|webm|mov|m4v)$/i.test(file.name)) {
+      notify('Selecciona un archivo de video (MP4, WebM o MOV)');
+      return;
+    }
+    if (type === 'video' && file.size > 60 * 1024 * 1024) {
+      notify('Ese video pesa más de 60 MB; usa un archivo más pequeño');
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       clip.mediaData = String(reader.result || '');
       if (type === 'audio' && clip.mediaData.startsWith('data:application/octet-stream')) {
         clip.mediaData = clip.mediaData.replace('data:application/octet-stream', 'data:audio/mpeg');
+      }
+      if (type === 'video' && clip.mediaData.startsWith('data:application/octet-stream')) {
+        clip.mediaData = clip.mediaData.replace('data:application/octet-stream', 'data:video/mp4');
       }
       if (type === 'audio') {
         const probe = new Audio();
@@ -4375,6 +4731,18 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         probe.src = clip.mediaData;
         audioElements.get(clip.id)?.pause();
         audioElements.set(clip.id, new Audio(clip.mediaData));
+      } else if (type === 'video') {
+        const video = videoElementFor(clip);
+        video.addEventListener('loadedmetadata', () => {
+          clip.sourceDuration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+          const usableSeconds = Math.max(1 / Math.max(1, fps), (clip.sourceDuration || 1) - 0.05);
+          clip.duration = Math.max(1 / Math.max(1, fps), Math.min(clipFrameBudget(clip), usableSeconds * fps));
+          syncClipTimeSeconds(clip);
+          if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
+          renderClips();
+          persist();
+          notify(`${clip.name}: video listo (${formatTimelineSeconds(clip.duration)})`);
+        }, { once: true });
       } else {
         mediaImageCache.delete(clip.mediaData);
         if (timelineMode === 'frames') drawMain();
@@ -4382,7 +4750,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       }
       renderClips();
       persist();
-      notify(`${clip.name}: archivo agregado`);
+      if (type !== 'video') notify(`${clip.name}: archivo agregado`);
     };
     reader.onerror = () => notify('No se pudo leer ese archivo');
     reader.readAsDataURL(file);
@@ -4590,6 +4958,102 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   });
 
   $('#importImageBtn').addEventListener('click', () => $('#imageInput').click());
+  function drawImagePlacementPreview() {
+    const state = pendingImagePlacement;
+    const canvas = $('#imagePlacementCanvas');
+    if (!state || !canvas) return;
+    const previewCtx = canvas.getContext('2d');
+    const canvasWidth = canvas.width;
+    const canvasHeight = canvas.height;
+    const ratio = canvasWidth / Math.max(1, W);
+    previewCtx.clearRect(0, 0, canvasWidth, canvasHeight);
+    previewCtx.save();
+    previewCtx.globalAlpha = 0.9;
+    previewCtx.fillStyle = '#1c1d23';
+    previewCtx.fillRect(0, 0, canvasWidth, canvasHeight);
+    previewCtx.strokeStyle = '#34353f';
+    previewCtx.lineWidth = 1;
+    for (let x = 0; x < canvasWidth; x += 18) {
+      previewCtx.beginPath();
+      previewCtx.moveTo(x, 0);
+      previewCtx.lineTo(x, canvasHeight);
+      previewCtx.stroke();
+    }
+    for (let y = 0; y < canvasHeight; y += 18) {
+      previewCtx.beginPath();
+      previewCtx.moveTo(0, y);
+      previewCtx.lineTo(canvasWidth, y);
+      previewCtx.stroke();
+    }
+    previewCtx.restore();
+    previewCtx.save();
+    previewCtx.translate(canvasWidth / 2 + state.x * ratio, canvasHeight / 2 + state.y * ratio);
+    previewCtx.rotate(state.rotation * Math.PI / 180);
+    previewCtx.scale(state.scale * ratio, state.scale * ratio);
+    previewCtx.drawImage(state.image, -state.image.width / 2, -state.image.height / 2);
+    previewCtx.restore();
+    const halfWidth = state.image.width * state.scale * ratio / 2;
+    const halfHeight = state.image.height * state.scale * ratio / 2;
+    const centerX = canvasWidth / 2 + state.x * ratio;
+    const centerY = canvasHeight / 2 + state.y * ratio;
+    const radians = state.rotation * Math.PI / 180;
+    const corners = [[-halfWidth, -halfHeight], [halfWidth, -halfHeight], [halfWidth, halfHeight], [-halfWidth, halfHeight]]
+      .map(([x, y]) => ({
+        x: centerX + x * Math.cos(radians) - y * Math.sin(radians),
+        y: centerY + x * Math.sin(radians) + y * Math.cos(radians),
+      }));
+    previewCtx.save();
+    previewCtx.strokeStyle = '#f4a18b';
+    previewCtx.lineWidth = 1.5;
+    previewCtx.setLineDash([5, 4]);
+    previewCtx.beginPath();
+    corners.forEach((point, index) => {
+      if (index === 0) previewCtx.moveTo(point.x, point.y);
+      else previewCtx.lineTo(point.x, point.y);
+    });
+    previewCtx.closePath();
+    previewCtx.stroke();
+    previewCtx.restore();
+  }
+  function syncImagePlacementControls() {
+    const state = pendingImagePlacement;
+    if (!state) return;
+    const scalePercent = Math.max(10, Math.min(400, Math.round(state.scale * 100)));
+    $('#imagePlacementScale').value = String(scalePercent);
+    $('#imagePlacementScaleValue').textContent = `${scalePercent}%`;
+    $('#imagePlacementRotation').value = String(Math.round(state.rotation));
+    $('#imagePlacementRotationValue').textContent = `${Math.round(state.rotation)}°`;
+    const xPercent = Math.max(-100, Math.min(100, Math.round(state.x / Math.max(1, W) * 100)));
+    const yPercent = Math.max(-100, Math.min(100, Math.round(state.y / Math.max(1, H) * 100)));
+    $('#imagePlacementX').value = String(xPercent);
+    $('#imagePlacementXValue').textContent = `${xPercent}%`;
+    $('#imagePlacementY').value = String(yPercent);
+    $('#imagePlacementYValue').textContent = `${yPercent}%`;
+  }
+  function closeImagePlacement(save = false) {
+    const state = pendingImagePlacement;
+    if (!state) return;
+    if (save) {
+      pushHistory();
+      const frame = ensureFrameWritable(current);
+      const frameContext = frame.getContext('2d');
+      frameContext.save();
+      frameContext.translate(W / 2 + state.x, H / 2 + state.y);
+      frameContext.rotate(state.rotation * Math.PI / 180);
+      frameContext.scale(state.scale, state.scale);
+      frameContext.drawImage(state.image, -state.image.width / 2, -state.image.height / 2);
+      frameContext.restore();
+      invalidateFrameCache(frame);
+      drawMain();
+      syncFrameData();
+      persist();
+      notify('Imagen colocada en el fotograma');
+    }
+    URL.revokeObjectURL(state.url);
+    pendingImagePlacement = null;
+    imagePlacementDrag = null;
+    $('#imagePlacementModal').hidden = true;
+  }
   $('#imageInput').addEventListener('change', (event) => {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -4597,24 +5061,106 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const url = URL.createObjectURL(file);
     const image = new Image();
     image.onload = () => {
-      pushHistory();
-      const scale = Math.min(1, (W * 0.82) / image.width, (H * 0.82) / image.height);
-      const width = image.width * scale;
-      const height = image.height * scale;
-      const frame = ensureFrameWritable(current);
-      frame.getContext('2d').drawImage(image, (W - width) / 2, (H - height) / 2, width, height);
-      invalidateFrameCache(frame);
-      URL.revokeObjectURL(url);
-      drawMain();
-      syncFrameData();
-      persist();
-      notify('Imagen agregada al fotograma');
+      const fitScale = Math.min(1, (W * 0.82) / image.width, (H * 0.82) / image.height);
+      pendingImagePlacement = {
+        image, url: url,
+        scale: Math.max(0.1, Math.min(4, fitScale)),
+        rotation: 0, x: 0, y: 0,
+      };
+      const canvas = $('#imagePlacementCanvas');
+      canvas.width = 640;
+      canvas.height = Math.max(240, Math.round(640 * H / Math.max(1, W)));
+      $('.image-placement-viewport').style.aspectRatio = `${W} / ${H}`;
+      syncImagePlacementControls();
+      drawImagePlacementPreview();
+      $('#imagePlacementModal').hidden = false;
     };
     image.onerror = () => {
       URL.revokeObjectURL(url);
       notify('No se pudo abrir esa imagen');
     };
     image.src = url;
+  });
+  $('#imagePlacementScale').addEventListener('input', (event) => {
+    if (!pendingImagePlacement) return;
+    pendingImagePlacement.scale = Math.max(0.1, Math.min(4, Number(event.target.value) / 100));
+    syncImagePlacementControls();
+    drawImagePlacementPreview();
+  });
+  $('#imagePlacementRotation').addEventListener('input', (event) => {
+    if (!pendingImagePlacement) return;
+    pendingImagePlacement.rotation = Number(event.target.value);
+    syncImagePlacementControls();
+    drawImagePlacementPreview();
+  });
+  $('#imagePlacementX').addEventListener('input', (event) => {
+    if (!pendingImagePlacement) return;
+    pendingImagePlacement.x = Number(event.target.value) / 100 * W;
+    syncImagePlacementControls();
+    drawImagePlacementPreview();
+  });
+  $('#imagePlacementY').addEventListener('input', (event) => {
+    if (!pendingImagePlacement) return;
+    pendingImagePlacement.y = Number(event.target.value) / 100 * H;
+    syncImagePlacementControls();
+    drawImagePlacementPreview();
+  });
+  function imagePlacementPoint(event) {
+    const canvas = $('#imagePlacementCanvas');
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (event.clientX - rect.left) / Math.max(1, rect.width) * canvas.width,
+      y: (event.clientY - rect.top) / Math.max(1, rect.height) * canvas.height,
+    };
+  }
+  function startImagePlacementDrag(event, mode = 'move') {
+    if (!pendingImagePlacement) return;
+    event.preventDefault();
+    const point = imagePlacementPoint(event);
+    const canvas = $('#imagePlacementCanvas');
+    const ratio = canvas.width / Math.max(1, W);
+    const centerX = canvas.width / 2 + pendingImagePlacement.x * ratio;
+    const centerY = canvas.height / 2 + pendingImagePlacement.y * ratio;
+    imagePlacementDrag = {
+      mode,
+      startX: point.x,
+      startY: point.y,
+      startOffsetX: pendingImagePlacement.x,
+      startOffsetY: pendingImagePlacement.y,
+      startScale: pendingImagePlacement.scale,
+      startDistance: Math.max(6, Math.hypot(point.x - centerX, point.y - centerY)),
+      ratio,
+    };
+    try { $('#imagePlacementCanvas').setPointerCapture?.(event.pointerId); } catch (error) { /* optional */ }
+  }
+  $('#imagePlacementCanvas').addEventListener('pointerdown', (event) => startImagePlacementDrag(event, 'move'));
+  $('#imagePlacementCorner').addEventListener('pointerdown', (event) => startImagePlacementDrag(event, 'scale'));
+  $('#imagePlacementModal').addEventListener('pointermove', (event) => {
+    const drag = imagePlacementDrag;
+    if (!drag || !pendingImagePlacement) return;
+    const point = imagePlacementPoint(event);
+    if (drag.mode === 'scale') {
+      const canvas = $('#imagePlacementCanvas');
+      const ratio = canvas.width / Math.max(1, W);
+      const centerX = canvas.width / 2 + pendingImagePlacement.x * ratio;
+      const centerY = canvas.height / 2 + pendingImagePlacement.y * ratio;
+      const distance = Math.max(6, Math.hypot(point.x - centerX, point.y - centerY));
+      pendingImagePlacement.scale = Math.max(0.1, Math.min(4, drag.startScale * distance / drag.startDistance));
+    } else {
+      pendingImagePlacement.x = drag.startOffsetX + (point.x - drag.startX) / drag.ratio;
+      pendingImagePlacement.y = drag.startOffsetY + (point.y - drag.startY) / drag.ratio;
+      pendingImagePlacement.x = Math.max(-W, Math.min(W, pendingImagePlacement.x));
+      pendingImagePlacement.y = Math.max(-H, Math.min(H, pendingImagePlacement.y));
+    }
+    syncImagePlacementControls();
+    drawImagePlacementPreview();
+  });
+  window.addEventListener('pointerup', () => { imagePlacementDrag = null; });
+  $('#closeImagePlacement').addEventListener('click', () => closeImagePlacement(false));
+  $('#cancelImagePlacement').addEventListener('click', () => closeImagePlacement(false));
+  $('#saveImagePlacement').addEventListener('click', () => closeImagePlacement(true));
+  $('#imagePlacementModal').addEventListener('click', (event) => {
+    if (event.target.id === 'imagePlacementModal') closeImagePlacement(false);
   });
 
   $('#onionBtn').addEventListener('click', toggleOnion);
@@ -4630,6 +5176,31 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const enabled = $('#canvasGrid').classList.toggle('visible');
     event.currentTarget.classList.toggle('active', enabled);
   });
+  function applyCameraCrop(frameNumber) {
+    const stage = $('#canvasStage');
+    const cameraClip = activeCameraAt(frameNumber);
+    if (!cameraClip) {
+      stage?.classList.remove('camera-active');
+      return;
+    }
+    const camera = normalizedCamera(cameraClip.camera);
+    const composite = makeCanvas();
+    const compositeContext = composite.getContext('2d');
+    compositeContext.drawImage(backgroundCanvas, 0, 0);
+    compositeContext.drawImage(referenceCanvas, 0, 0);
+    compositeContext.drawImage(art, 0, 0);
+    const sx = camera.x * W;
+    const sy = camera.y * H;
+    const sw = Math.max(1, camera.width * W);
+    const sh = Math.max(1, camera.height * H);
+    ctx.clearRect(0, 0, W, H);
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(composite, sx, sy, sw, sh, 0, 0, W, H);
+    ctx.restore();
+    stage?.classList.add('camera-active');
+  }
+
   function renderComposition(frameNumber, includeReference = !isPlaying) {
     drawStaticMedia(includeReference, frameNumber, '');
     ctx.clearRect(0, 0, W, H);
@@ -4641,15 +5212,20 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     preview.style.transform = '';
     art.style.opacity = '';
     preview.style.opacity = '';
-    const ordered = clips.filter((clip) => clip.type === 'animation')
+    const ordered = clips.filter((clip) => clip.type === 'animation' || (clip.type === 'video' && clip.mediaData))
       .sort((a, b) => (Number(a.layer) || 0) - (Number(b.layer) || 0));
     ordered.forEach((clip) => {
+      if (clip.type === 'video') {
+        drawVideoClip(ctx, clip, frameNumber);
+        return;
+      }
       const start = Math.max(0, Number(clip.start) || 0);
       const localFrame = frameNumber - start;
       const duration = Number(clip.duration) || sublayerFramesCount(clip);
       if (localFrame < 0 || localFrame >= duration) return;
       getClipSublayers(clip).forEach((layer) => drawSublayerFrame(ctx, clip, layer, frameNumber));
     });
+    applyCameraCrop(frameNumber);
     drawFrameTransformOverlay();
     if (timelineMode === 'clips') {
       setPlayheadPosition(frameNumber, 'clips');
@@ -4687,9 +5263,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       const image = await waitForImage(clip.mediaData);
       if (image) context.drawImage(image, 0, 0, W, H);
     }
-    const animations = clips.filter((clip) => clip.type === 'animation')
+    const visualClips = clips.filter((clip) => clip.type === 'animation' || (clip.type === 'video' && clip.mediaData))
       .sort((a, b) => (Number(a.layer) || 0) - (Number(b.layer) || 0));
-    for (const clip of animations) {
+    for (const clip of visualClips) {
+      if (clip.type === 'video') {
+        await drawVideoClipForExport(context, clip, frameNumber);
+        continue;
+      }
       const localTime = frameNumber - (Number(clip.start) || 0);
       const duration = Number(clip.duration) || clipTimelineDuration(clip);
       if (localTime < 0 || localTime >= duration) continue;
@@ -4705,6 +5285,20 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         drawTransformedImage(context, image, composeTransforms(layerTransform, motionTransform),
           Math.max(0, Math.min(1, Number(layer.opacity) || 0)));
       }
+    }
+    const cameraClip = activeCameraAt(frameNumber);
+    if (cameraClip) {
+      const camera = normalizedCamera(cameraClip.camera);
+      const composite = makeCanvas();
+      composite.getContext('2d').drawImage(context.canvas, 0, 0);
+      context.clearRect(0, 0, W, H);
+      if (opaque) {
+        context.fillStyle = '#fff';
+        context.fillRect(0, 0, W, H);
+      }
+      context.drawImage(composite,
+        camera.x * W, camera.y * H, Math.max(1, camera.width * W), Math.max(1, camera.height * H),
+        0, 0, W, H);
     }
   }
   async function exportCompositeData() {
@@ -4851,90 +5445,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   function syncFpsControls() {
     $('#fpsLabel').textContent = fps;
     $('#fpsMetric').innerHTML = `${fps} <small>fps</small>`;
-    $('#fpsControlValue').textContent = `${fps} fps`;
-    $('#fpsStepperValue').textContent = String(fps);
-    $('#fpsDecrease').disabled = fps <= 1;
-    $('#fpsIncrease').disabled = fps >= 60;
+    if ($('#fpsControlValue')) $('#fpsControlValue').textContent = `${fps} fps`;
   }
-  function rescaleClipForFps(clip, nextFps, previousFps) {
-    if (!clip) return;
-    const startSeconds = clipStartSeconds(clip, previousFps);
-    const durationSeconds = clipDurationSeconds(clip, previousFps);
-    const layerDurationSeconds = isEditableClip(clip)
-      ? getClipSublayers(clip).map((layer) => getSublayerDurationSeconds(clip, layer, previousFps)) : [];
-    clip.start = Math.min(timelineFrameLimit(nextFps) - 1, startSeconds * nextFps);
-    clip.startSeconds = clip.start / nextFps;
-    if (isEditableClip(clip)) {
-      getClipSublayers(clip).forEach((layer, index) => {
-        setSublayerDurationsFromSeconds(clip, layer, layerDurationSeconds[index], nextFps);
-      });
-    }
-    const contentDurationSeconds = layerDurationSeconds.reduce((longest, values) =>
-      Math.max(longest, values.reduce((sum, value) => sum + value, 0)), 0);
-    const stableDurationSeconds = Math.max(durationSeconds, contentDurationSeconds, 0.001);
-    const maximumDuration = Math.max(0.001, timelineFrameLimit(nextFps) - clip.start);
-    clip.duration = Math.max(0.001, Math.min(maximumDuration, stableDurationSeconds * nextFps));
-    clip.durationSeconds = clip.duration / nextFps;
-    if (clip.type === 'motion') {
-      clip.keyframes = (clip.keyframes || []).map((keyframe) => {
-        const time = motionKeyframeTime(keyframe, previousFps);
-        return { ...keyframe, time, frame: time * nextFps };
-      }).filter((keyframe) => keyframe.time < clip.durationSeconds);
-    }
-  }
-  function setFps(value) {
-    if (exportInProgress) return;
-    const nextFps = normalizeFps(value, 1);
-    if (nextFps === fps) return;
-    const previousFps = fps;
-    const playheadSeconds = Math.max(0, Number(globalPlaybackFrame) || 0) / previousFps;
-    const frameCursorSeconds = Math.max(0, Number(framePlaybackCursor) || 0) / previousFps;
-    clips.forEach((clip) => rescaleClipForFps(clip, nextFps, previousFps));
-    fps = nextFps;
-    syncTimelineScale();
-    const selected = activeClip();
-    if (timelineMode === 'frames' && isEditableClip(selected)) {
-      framePlaybackCursor = frameCursorSeconds * fps;
-      globalPlaybackFrame = (Number(selected.start) || 0) + framePlaybackCursor;
-      const layer = activeSublayer(selected);
-      current = sublayerFrameIndexAtTime(selected, layer, framePlaybackCursor);
-    } else {
-      globalPlaybackFrame = Math.max(0, Math.min(timelineLength(), playheadSeconds * fps));
-    }
-    if (selected?.type === 'motion') {
-      motionEditorFrame = Math.max(0, globalPlaybackFrame - (Number(selected.start) || 0));
-      motionTransformDraft = null;
-    }
-    syncFpsControls();
-    if (!$('#motionEditorModal').hidden && selected?.type === 'motion') renderMotionEditor(selected);
-    if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
-    else drawMain();
-    updateTimelineTimeInput(globalPlaybackFrame, true);
-    if (isPlaying) startPlaybackTimer();
-    syncFrameData();
-    renderClips();
-    persist();
-  }
-  $('#fpsControl').addEventListener('click', (event) => {
-    event.stopPropagation();
-    const stepper = $('#fpsStepper');
-    stepper.hidden = !stepper.hidden;
-    event.currentTarget.setAttribute('aria-expanded', String(!stepper.hidden));
-  });
-  $('#fpsDecrease').addEventListener('click', () => {
-    setFps(fps - 1);
-    notify(`Velocidad: ${fps} FPS`);
-  });
-  $('#fpsIncrease').addEventListener('click', () => {
-    setFps(fps + 1);
-    notify(`Velocidad: ${fps} FPS`);
-  });
-  document.addEventListener('pointerdown', (event) => {
-    if (!event.target.closest('.fps-control-wrap')) {
-      $('#fpsStepper').hidden = true;
-      $('#fpsControl').setAttribute('aria-expanded', 'false');
-    }
-  });
   function commitTimelineTimeInput() {
     const input = $('#timelineTimeInput');
     const seconds = parseSecondsInput(input.value);
@@ -4964,6 +5476,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     playTimer = 0;
     playbackClock = null;
     pauseAllAudio();
+    pauseAllVideos();
     syncFrameData();
   }
   function togglePlayback() {
@@ -5302,15 +5815,19 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#projectsModal').hidden = false;
   }
   function syncBetaSettings() {
-    $('#betaOnionEnabled').checked = betaPreferences.onionEnabled;
-    $('#betaOnionCount').value = String(betaPreferences.onionFrames);
-    $('#betaOnionCountLabel').textContent = String(betaPreferences.onionFrames);
-    $('#betaOnionOpacity').value = String(betaPreferences.onionOpacity);
-    $('#betaOnionOpacityLabel').textContent = `${betaPreferences.onionOpacity}%`;
+    if ($('#onionSettingsEnabled')) $('#onionSettingsEnabled').checked = betaPreferences.onionEnabled;
+    if ($('#onionCount')) $('#onionCount').value = String(betaPreferences.onionFrames);
+    if ($('#onionCountLabel')) $('#onionCountLabel').textContent = String(betaPreferences.onionFrames);
+    if ($('#onionOpacity')) $('#onionOpacity').value = String(betaPreferences.onionOpacity);
+    if ($('#onionOpacityLabel')) $('#onionOpacityLabel').textContent = `${betaPreferences.onionOpacity}%`;
+    if ($('#onionTintEnabled')) $('#onionTintEnabled').checked = betaPreferences.onionTintEnabled;
+    if ($('#onionPrevColor')) $('#onionPrevColor').value = betaPreferences.onionPrevColor;
+    if ($('#onionNextColor')) $('#onionNextColor').value = betaPreferences.onionNextColor;
     $('#betaLoopEnabled').checked = betaPreferences.loopPlayback;
-    ['#betaOnionCount', '#betaOnionOpacity'].forEach((selector) => {
-      $(selector)?.closest('.beta-setting-row')?.classList.toggle('disabled', !betaPreferences.onionEnabled);
+    ['#onionCount', '#onionOpacity'].forEach((selector) => {
+      $(selector)?.closest('.beta-setting-row, .onion-color-row')?.classList.toggle('disabled', !betaPreferences.onionEnabled);
     });
+    $('.onion-color-row')?.classList.toggle('disabled', !betaPreferences.onionEnabled || !betaPreferences.onionTintEnabled);
     if ($('#betaBrushesEnabled')) $('#betaBrushesEnabled').checked = betaPreferences.brushesEnabled;
     if ($('#betaBrushStoryboard')) $('#betaBrushStoryboard').checked = betaPreferences.brushStoryboard;
     if ($('#betaBrushGraphite')) $('#betaBrushGraphite').checked = betaPreferences.brushGraphite;
@@ -5334,9 +5851,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     syncBetaSettings();
     $('#projectSettingsModal').hidden = false;
   });
-  $('#betaOnionEnabled').addEventListener('change', (event) => { betaPreferences.onionEnabled = event.target.checked; saveBetaSettings(); });
-  $('#betaOnionCount').addEventListener('input', (event) => { betaPreferences.onionFrames = Math.max(1, Math.min(3, Number(event.target.value) || 1)); saveBetaSettings(); });
-  $('#betaOnionOpacity').addEventListener('input', (event) => { betaPreferences.onionOpacity = Math.max(5, Math.min(50, Number(event.target.value) || 18)); saveBetaSettings(); });
+  $('#onionSettingsEnabled').addEventListener('change', (event) => { betaPreferences.onionEnabled = event.target.checked; saveBetaSettings(); });
+  $('#onionCount').addEventListener('input', (event) => { betaPreferences.onionFrames = Math.max(1, Math.min(3, Number(event.target.value) || 1)); saveBetaSettings(); });
+  $('#onionOpacity').addEventListener('input', (event) => { betaPreferences.onionOpacity = Math.max(5, Math.min(50, Number(event.target.value) || 18)); saveBetaSettings(); });
+  $('#onionTintEnabled').addEventListener('change', (event) => { betaPreferences.onionTintEnabled = event.target.checked; saveBetaSettings(); });
+  $('#onionPrevColor').addEventListener('input', (event) => { betaPreferences.onionPrevColor = event.target.value; saveBetaSettings(); });
+  $('#onionNextColor').addEventListener('input', (event) => { betaPreferences.onionNextColor = event.target.value; saveBetaSettings(); });
   $('#betaLoopEnabled').addEventListener('change', (event) => { betaPreferences.loopPlayback = event.target.checked; saveBetaSettings(); });
   $('#betaBrushesEnabled').addEventListener('change', (event) => { betaPreferences.brushesEnabled = event.target.checked; saveBetaSettings(); });
   $('#betaBrushStoryboard').addEventListener('change', (event) => { betaPreferences.brushStoryboard = event.target.checked; saveBetaSettings(); });
@@ -5371,6 +5891,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     }
     persist();
     stopPlayback();
+    clearVideoElements();
     setProjectCanvasSize(record.width || 1280, record.height || 720);
     const sequence = ++loadSequence;
     const incoming = await Promise.all((record.frames || []).map(restoreData));
@@ -5593,6 +6114,17 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   $('#zoomIn').addEventListener('click', () => setZoom(zoom * 1.2));
   $('#zoomOut').addEventListener('click', () => setZoom(zoom / 1.2));
   $('#fitCanvas').addEventListener('click', resetCameraView);
+  $('#toggleTimelineBtn').addEventListener('click', () => {
+    const hidden = document.body.classList.toggle('timeline-hidden');
+    $('#toggleTimelineBtn').setAttribute('aria-pressed', String(hidden));
+    $('#toggleTimelineBtn').title = hidden ? 'Mostrar la línea de tiempo' : 'Ocultar la línea de tiempo';
+    $('#toggleTimelineBtn').textContent = hidden ? '▥' : '▤';
+    requestAnimationFrame(() => {
+      applyCameraView();
+      if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
+      else drawMain();
+    });
+  });
 
   $('#helpBtn').addEventListener('click', () => { $('#helpModal').hidden = false; });
   $('#closeHelp').addEventListener('click', () => { $('#helpModal').hidden = true; });
@@ -5973,11 +6505,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       $('#clipsModal').hidden = true;
       $('#clipTypeMenu').hidden = true;
       closeClipSettings();
-      $('#fpsStepper').hidden = true;
-      $('#fpsControl').setAttribute('aria-expanded', 'false');
       $('#motionEditorModal').hidden = true;
       $('#stretchFrameModal').hidden = true;
       $('#resourcesModal').hidden = true;
+      if (!$('#imagePlacementModal').hidden) closeImagePlacement(false);
       $('#shapeMenu').hidden = true;
       $('#exportMenu').hidden = true;
       setFrameActionsMenu(false);
@@ -6045,7 +6576,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   function normalizeClipData(inputClips, fallbackFrames = [], fallbackCurrent = 0, savedFps = fps) {
     const dataFps = normalizeFps(savedFps);
     const dataFrameLimit = timelineFrameLimit(dataFps);
-    const types = new Set(['animation', 'motion', 'video', 'background', 'reference', 'audio']);
+    const types = new Set(['animation', 'motion', 'video', 'camera', 'background', 'reference', 'audio']);
     const validFrames = (value) => Array.isArray(value)
       ? value.filter((frame) => typeof frame === 'string' && frame.startsWith('data:image/')).slice(0, MAX_DRAWING_FRAMES) : [];
     const normalizedDurations = (saved, count) => normalizeFrameDurations(saved, count, dataFrameLimit);
@@ -6129,7 +6660,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       const frameDurationSeconds = Math.max(baseDurationSeconds.reduce((sum, value) => sum + value, 0),
         ...sublayers.map((layer) => (layer.id === baseSublayerId ? baseDurationSeconds : layer.frameDurationSeconds)
           .reduce((sum, value) => sum + value, 0)), 1 / dataFps);
-      const rawDefaultDuration = isEditableClip(clip) ? frameDuration : clip.type === 'video' || isMotion ? 24 : 1;
+      const rawDefaultDuration = isEditableClip(clip) ? frameDuration : clip.type === 'video' || isMotion ? 24
+        : clip.type === 'camera' ? 48 : 1;
       const savedDurationSeconds = Number(clip.durationSeconds);
       const hasSavedDurationSeconds = Number.isFinite(savedDurationSeconds) && savedDurationSeconds > 0;
       const sourceDuration = Number(clip.sourceDuration);
@@ -6146,11 +6678,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       const requestedStart = hasSavedStartSeconds
         ? Math.max(0, Math.min(dataFrameLimit - 1, savedStartSeconds * dataFps))
         : Number.isFinite(savedStart) ? Math.max(0, Math.min(dataFrameLimit - 1, savedStart))
-          : ['animation', 'motion', 'video', 'audio'].includes(clip.type) ? cursor : 0;
+          : ['animation', 'motion', 'video', 'camera', 'audio'].includes(clip.type) ? cursor : 0;
       const start = Math.min(requestedStart, Math.max(0, dataFrameLimit - clipDuration));
       const startSeconds = start / dataFps;
       const durationSeconds = clipDuration / dataFps;
-      if (['animation', 'motion', 'video', 'audio'].includes(clip.type)) cursor = Math.max(cursor, start + clipDuration);
+      if (['animation', 'motion', 'video', 'camera', 'audio'].includes(clip.type)) cursor = Math.max(cursor, start + clipDuration);
       const motionCount = validClips.slice(0, index).filter((item) => item.type === 'motion').length;
       const defaultMotionName = `Movimiento De keyframes${motionCount ? ` ${motionCount + 1}` : ''}`;
       const normalizedClip = {
@@ -6164,6 +6696,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         duration: clipDuration,
         durationSeconds,
       };
+      if (clip.type === 'camera') normalizedClip.camera = normalizedCamera(clip.camera);
       if (isEditableClip(clip)) {
         normalizedClip.frames = baseFrames;
         normalizedClip.frameDurations = baseDurations;
@@ -6185,7 +6718,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (typeof clip.mediaData === 'string') {
         const validImage = ['background', 'reference'].includes(clip.type) && clip.mediaData.startsWith('data:image/');
         const validAudio = clip.type === 'audio' && clip.mediaData.startsWith('data:audio/');
-        if (validImage || validAudio) normalizedClip.mediaData = clip.mediaData;
+        const validVideo = clip.type === 'video' && clip.mediaData.startsWith('data:video/');
+        if (validImage || validAudio || validVideo) normalizedClip.mediaData = clip.mediaData;
       }
       if (Number.isFinite(Number(clip.sourceDuration)) && Number(clip.sourceDuration) > 0) normalizedClip.sourceDuration = Number(clip.sourceDuration);
       return normalizedClip;
@@ -6277,6 +6811,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
           onionEnabled: storedBeta.onionEnabled === true,
           onionFrames: Math.max(1, Math.min(3, Number(storedBeta.onionFrames) || 1)),
           onionOpacity: Math.max(5, Math.min(50, Number(storedBeta.onionOpacity) || 18)),
+          onionTintEnabled: storedBeta.onionTintEnabled !== false,
+          onionPrevColor: /^#[0-9a-f]{6}$/i.test(storedBeta.onionPrevColor) ? storedBeta.onionPrevColor : '#f37c65',
+          onionNextColor: /^#[0-9a-f]{6}$/i.test(storedBeta.onionNextColor) ? storedBeta.onionNextColor : '#5c9bea',
           loopPlayback: storedBeta.loopPlayback !== false,
           brushesEnabled: storedBeta.brushesEnabled === true,
           brushStoryboard: storedBeta.brushStoryboard !== false,

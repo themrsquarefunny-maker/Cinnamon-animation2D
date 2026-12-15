@@ -25,4 +25,4 @@ cd android
 ./gradlew assembleRelease  # APK release firmada con la misma clave
 ```
 
-`versionCode` vive en `android/app/build.gradle` y debe subir en cada entrega. Alpha 12 usa `versionCode 2` y `versionName "0.6.0"`.
+`versionCode` vive en `android/app/build.gradle` y debe subir en cada entrega. La versión 0.6.5 usa `versionCode 3` y `versionName "0.6.5"`.

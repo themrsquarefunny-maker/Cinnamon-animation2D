@@ -42,16 +42,29 @@ El análisis competitivo de ToonSquid, FlipaClip, ibisPaint, Rough Animator y Pr
 npm run test:ui
 ```
 
-Compila la app con Vite y ejecuta una prueba de humo en jsdom sobre el flujo principal: abrir la biblioteca, entrar a un clip, seleccionar fotogramas por rango, copiar/cortar/pegar/duplicar con deshacer, editar «Mi paleta», comprobar la barra rápida de tamaño/opacidad, activar los pinceles beta, renombrar el proyecto y crear un lienzo con otro tamaño. Las pruebas no se ejecutan dentro del APK.
+Compila la app con Vite y ejecuta una prueba de humo en jsdom sobre el flujo principal: abrir la biblioteca, entrar a un clip, seleccionar fotogramas por rango, copiar/cortar/pegar/duplicar con deshacer, editar «Mi paleta», comprobar la barra rápida de tamaño/opacidad, elegir formas sin mantener pulsado, ocultar la línea de tiempo, activar los pinceles beta y los nuevos, crear un clip Cámara, colocar una imagen con la interfaz de guardado, renombrar el proyecto y crear un lienzo con otro tamaño. Las pruebas no se ejecutan dentro del APK.
 
-## Funciones de la alpha 12
+## Funciones de la 0.6.5 Stable
+
+- **Opacidad uniforme:** el trazo se dibuja opaco en un búfer temporal y la transparencia se aplica una sola vez al levantar el dedo. Ya no aparecen manchas más oscuras donde se cruzan los segmentos.
+- **Formas corregidas:** el menú de formas ahora se abre con un toque y queda dentro de la pantalla, así que rectángulo y óvalo se pueden elegir y dibujar igual que la línea.
+- **FPS de solo lectura:** se eliminaron las flechas para cambiar los FPS en tiempo real (causaban errores de tiempos). Los FPS se eligen al crear el proyecto y se muestran en el pie de la línea de tiempo.
+- **Clip Cámara:** recorta la composición al área y al rango de tiempo de la cámara. El área se ajusta desde ⚙ del clip y también se aplica al exportar.
+- **Video completo:** el clip de video ya no es beta; importa MP4/WebM/MOV, se reproduce en la composición y se incluye en el MP4 exportado.
+- **Piel de cebolla fuera de beta:** varios fotogramas vecinos, opacidad y colores planos configurables para el fotograma anterior y el siguiente.
+- **Importar imagen con interfaz:** al elegir una imagen se abre una vista previa para moverla, escalarla, rotarla y guardar los cambios en el fotograma.
+- **Ocultar la línea de tiempo** en horizontal con el botón ▤ del lienzo, para trabajar a pantalla completa.
+- **Pinceles nuevos:** caligráfico, cera, aerógrafo y técnico, disponibles sin activar funciones experimentales.
+- Firma universal conservada: `versionCode 3` y `versionName 0.6.5`, sin desinstalar en las próximas actualizaciones.
+
+## Funciones de la alpha 12 (0.6.0)
 
 - **Tamaño y opacidad** se movieron a una barra fija justo encima de la línea de tiempo, con deslizadores más grandes y valores separados para que no se solapen ni queden fuera de alcance en el móvil. El botón de color sigue en la barra superior del lienzo.
 - El selector de color **aplica el color al instante**: ya no hay que pulsar «Usar color». Cerrar con ×, tocar fuera o pulsar Escape conserva el color elegido, que también queda en «Usados recientemente».
 - **Pinceles beta**: storyboard (trazo ancho para planificar planos), lápiz simulado (textura irregular) y sombreado (borde suave). Se activan en **Configuración → Funciones experimentales** y aparecen como preajustes del pincel; el estilo se guarda con el proyecto.
 - El botón **Salir** vuelve a mostrar su texto en móvil.
 - Al abrir un proyecto desde la biblioteca, la vista del editor vuelve arriba aunque la lista de proyectos estuviera desplazada.
-- **Keystore universal** para Android: debug y release comparten firma, con `versionCode 2` y `versionName 0.6.0`. Las actualizaciones ya no obligan a desinstalar la app (solo la primera vez, al cambiar desde la firma anterior).
+- **Keystore universal** para Android: debug y release comparten firma, con `versionCode 3` y `versionName 0.6.5`. Las actualizaciones ya no obligan a desinstalar la app (solo la primera vez, al cambiar desde la firma anterior).
 
 ## Funciones de la alpha 11
 
@@ -71,7 +84,7 @@ Compila la app con Vite y ejecuta una prueba de humo en jsdom sobre el flujo pri
 
 ## Funciones de la alpha 9
 
-- El control **FPS** abre un ajuste con flechas de aumento/reducción y límites de 1 a 60 FPS. Al cambiarlo se conservan los tiempos en segundos de clips, audio/vídeo y exposiciones de dibujo; los keyframes de **Movimiento** también se guardan en segundos y mantienen su velocidad de interpolación. Los proyectos anteriores migran sus tiempos usando el FPS guardado.
+- El control **FPS** abría un ajuste con flechas de aumento/reducción y límites de 1 a 60 FPS. **Este control se retiró en 0.6.5** porque causaba errores de tiempos; ahora los FPS se eligen al crear el proyecto y solo se muestran como referencia.
 - El cabezal de la composición se puede arrastrar entre fotogramas y posicionar escribiendo segundos decimales (por ejemplo, `1,25`). La escala de la regla se adapta al FPS para mantener legible el tiempo.
 - ⚙ en cada clip abre sus ajustes: nombre, inicio, duración y pista; las referencias también permiten ajustar opacidad. Las subcapas se pueden duplicar y bloquear para evitar editar por accidente, además de reordenarlas y ajustar su opacidad.
 
@@ -84,7 +97,7 @@ Compila la app con Vite y ejecuta una prueba de humo en jsdom sobre el flujo pri
 
 ## Funciones de la alpha 7
 
-- Exportación de la composición como PNG o MP4. El MP4 renderiza la línea de tiempo completa en H.264 y agrega audio MP3 como AAC cuando el navegador admite esos códecs; en Android se abre la hoja del sistema para compartir o guardar. Los clips de referencia y los marcadores beta de video no se incluyen en el render.
+- Exportación de la composición como PNG o MP4. El MP4 renderiza la línea de tiempo completa en H.264 y agrega audio MP3 como AAC cuando el navegador admite esos códecs; en Android se abre la hoja del sistema para compartir o guardar. Los clips de referencia no se incluyen en el render. En 0.6.5 los clips de video sí se incluyen.
 - Herramientas de forma con línea, rectángulo y óvalo; la herramienta **Mover frame** permite arrastrar, escalar y rotar el dibujo con controles en el lienzo (atajo **M**).
 - Clips **Movimiento De keyframes** que agrupan subcapas de animación seleccionadas y animan posición, escala y rotación con interpolación; el grupo se puede mover y recortar desde la composición.
 - **Estirar Frame** asigna de 1 a 120 fotogramas de exposición a cada dibujo y permite aplicar la duración a varios fotogramas seleccionados. Las duraciones se guardan por subcapa y se limitan a 2400 fotogramas.

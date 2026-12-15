@@ -63,6 +63,8 @@ const dom = new JSDOM(html, {
       decode() { return Promise.resolve(); }
     }
     window.Image = FakeImage;
+    window.URL.createObjectURL = () => 'blob:cinnamon-test-image';
+    window.URL.revokeObjectURL = () => {};
     window.HTMLMediaElement.prototype.play = () => Promise.resolve();
     window.HTMLMediaElement.prototype.pause = () => {};
     window.AudioContext = class { constructor() { this.state = 'running'; this.destination = {}; } decodeAudioData() { return Promise.resolve({}); } createBufferSource() { return { connect() {}, start() {}, stop() {}, buffer: null }; } close() { return Promise.resolve(); } };
@@ -101,6 +103,29 @@ $('#opacityRange').value = '40';
 $('#opacityRange').dispatchEvent(new window.Event('input', { bubbles: true }));
 await sleep(80);
 check('tamaño y opacidad se sincronizan sin solaparse', $('#sizeValue').textContent === '12 px' && $('#opacityValue').textContent === '40%' && $('#thicknessRange').value === '12');
+check('los fps ya no son editables en tiempo real', !$('#fpsControl') && !$('#fpsStepper') && Boolean($('#fpsControlValue')));
+check('la piel de cebolla tiene colores configurables', Boolean($('#onionPrevColor')) && Boolean($('#onionNextColor')) && $('#onionSettingsEnabled') !== null);
+click($('#shapeTool'));
+await sleep(80);
+check('el menú de formas se abre al tocar la herramienta', $('#shapeMenu').hidden === false);
+click($('#shapeMenu [data-shape="rectangle"]'));
+await sleep(80);
+check('el rectángulo se puede elegir sin mantener pulsado', $('#currentToolName').textContent === 'Rectángulo' && $('#shapeMenu').hidden === true);
+click($('#shapeMenu [data-shape="ellipse"]'));
+await sleep(80);
+check('el óvalo se puede elegir desde el menú', $('#currentToolName').textContent === 'Óvalo');
+check('el botón para ocultar la línea de tiempo existe', Boolean($('#toggleTimelineBtn')));
+click($('#toggleTimelineBtn'));
+await sleep(80);
+check('el botón oculta y muestra la línea de tiempo', window.document.body.classList.contains('timeline-hidden') && $('#toggleTimelineBtn').getAttribute('aria-pressed') === 'true');
+click($('#toggleTimelineBtn'));
+await sleep(80);
+check('la línea de tiempo vuelve a mostrarse', !window.document.body.classList.contains('timeline-hidden'));
+click($('#newClipQuickBtn'));
+await sleep(100);
+check('el video ya no está marcado como beta', !$('#addVideoClipBtn').textContent.includes('BETA') && Boolean($('#addCameraClipBtn')));
+click($('#closeClips'));
+await sleep(80);
 check('los controles de clips están disponibles', !$('#editClipFramesBtn').hidden);
 click($('#editClipFramesBtn'));
 await sleep(400);
@@ -208,10 +233,10 @@ click($('#exitEditorBtn'));
 await sleep(250);
 click($('#betaSettingsBtn'));
 await sleep(150);
-$('#betaOnionEnabled').checked = true;
-$('#betaOnionEnabled').dispatchEvent(new window.Event('change', { bubbles: true }));
-$('#betaOnionOpacity').value = '40';
-$('#betaOnionOpacity').dispatchEvent(new window.Event('input', { bubbles: true }));
+$('#onionSettingsEnabled').checked = true;
+$('#onionSettingsEnabled').dispatchEvent(new window.Event('change', { bubbles: true }));
+$('#onionOpacity').value = '40';
+$('#onionOpacity').dispatchEvent(new window.Event('input', { bubbles: true }));
 click($('#closeProjectSettings'));
 await sleep(250);
 window.__alphas.length = 0;
@@ -249,9 +274,51 @@ check('los presets beta aparecen al activarlos', !$('[data-preset="storyboard"]'
 click($('[data-preset="storyboard"]'));
 await sleep(150);
 check('el pincel de storyboard queda activo', $('#quickBrushName').textContent === 'Storyboard' && $('#quickBrushBadge').hidden === false);
+check('hay pinceles nuevos disponibles sin beta', Boolean($('[data-preset="calligraphy"]')) && Boolean($('[data-preset="crayon"]')) && Boolean($('[data-preset="airbrush"]')) && Boolean($('[data-preset="technical"]')));
+click($('[data-preset="calligraphy"]'));
+await sleep(150);
+check('el pincel caligráfico se activa', $('#quickBrushName').textContent === 'Caligráfico');
 click($('#closeBrushSettings'));
 await sleep(100);
-check('el estilo beta se guarda en el proyecto', (window.localStorage.getItem('lig-projects-v1') || '').includes('"style":"storyboard"'));
+check('el estilo beta se guarda en el proyecto', (window.localStorage.getItem('lig-projects-v1') || '').includes('"style":"calligraphy"'));
+
+// --- clip cámara ---
+click($('#newClipQuickBtn'));
+await sleep(100);
+click($('#addCameraClipBtn'));
+await sleep(250);
+check('el clip Cámara abre sus ajustes de área', $('#clipCameraControls').hidden === false && $('#clipSettingsModal').hidden === false);
+$('#clipCameraWidth').value = '50';
+$('#clipCameraWidth').dispatchEvent(new window.Event('input', { bubbles: true }));
+$('#clipCameraHeight').value = '50';
+$('#clipCameraHeight').dispatchEvent(new window.Event('input', { bubbles: true }));
+click($('#saveClipSettings'));
+await sleep(300);
+check('el clip Cámara queda en la lista', $('#clipsList').textContent.includes('Cámara'));
+check('la cámara recorta la composición en su rango', $('#canvasStage').classList.contains('camera-active'));
+
+// --- clip video sin beta ---
+click($('#newClipQuickBtn'));
+await sleep(100);
+click($('#addVideoClipBtn'));
+await sleep(200);
+check('el clip de video se agrega sin beta', $('#clipsList').textContent.includes('Video') && !$('#clipsList').textContent.includes('BETA'));
+
+// --- imagen: interfaz de colocación con guardar cambios ---
+const imageInput = $('#imageInput');
+const fakeImageFile = new window.File(['x'], 'dibujo.png', { type: 'image/png' });
+Object.defineProperty(imageInput, 'files', { value: [fakeImageFile], configurable: true });
+imageInput.dispatchEvent(new window.Event('change', { bubbles: true }));
+await sleep(150);
+check('importar imagen abre la interfaz de colocación', $('#imagePlacementModal').hidden === false && Boolean($('#saveImagePlacement')));
+$('#imagePlacementScale').value = '150';
+$('#imagePlacementScale').dispatchEvent(new window.Event('input', { bubbles: true }));
+$('#imagePlacementRotation').value = '12';
+$('#imagePlacementRotation').dispatchEvent(new window.Event('input', { bubbles: true }));
+check('la escala y la rotación se actualizan', $('#imagePlacementScaleValue').textContent === '150%' && $('#imagePlacementRotationValue').textContent === '12°');
+click($('#saveImagePlacement'));
+await sleep(200);
+check('guardar cambios cierra la interfaz de imagen', $('#imagePlacementModal').hidden === true);
 
 // --- la barra de selección admite pegar sin selección múltiple desde el menú ---
 click($('#editClipFramesBtn'));

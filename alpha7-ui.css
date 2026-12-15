@@ -55,7 +55,7 @@
   background: #202127;
   box-shadow: 0 14px 42px #0009;
 }
-.shape-menu { left: calc(100% + 8px); top: 0; }
+.shape-menu { position: fixed; left: 76px; top: 76px; min-width: 168px; }
 .export-menu { top: calc(100% + 8px); right: 0; width: 224px; }
 .shape-menu[hidden], .export-menu[hidden] { display: none !important; }
 .shape-menu button, .export-menu button {
