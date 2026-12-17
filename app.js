@@ -8,8 +8,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let H = 720;
   const MAX_DRAWING_FRAMES = 2400;
   const MAX_TIMELINE_SECONDS = 200;
-  const BRUSH_STYLES = ['solid', 'storyboard', 'graphite', 'shading', 'calligraphy', 'crayon', 'airbrush', 'technical'];
-  const BETA_BRUSH_LABELS = { solid: 'Pincel', storyboard: 'Storyboard', graphite: 'Lápiz real', shading: 'Sombreado', calligraphy: 'Caligráfico', crayon: 'Cera', airbrush: 'Aerógrafo', technical: 'Técnico' };
+  const BRUSH_STYLES = ['solid', 'storyboard', 'graphite', 'shading', 'calligraphy', 'crayon', 'airbrush', 'technical',
+    'pencil', 'ink', 'watercolor', 'charcoal', 'marker', 'pixel'];
+  const BETA_BRUSH_LABELS = { solid: 'Pincel', storyboard: 'Storyboard', graphite: 'Lápiz real', shading: 'Sombreado', calligraphy: 'Caligráfico', crayon: 'Cera', airbrush: 'Aerógrafo', technical: 'Técnico', pencil: 'Lápiz', ink: 'Tinta', watercolor: 'Acuarela', charcoal: 'Carboncillo', marker: 'Marcador', pixel: 'Pixel art' };
   const STORAGE_KEY = 'lig-projects-v1';
   const LEGACY_KEY = 'lig-project';
   const $ = (selector) => document.querySelector(selector);
@@ -940,6 +941,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const editable = timelineMode === 'frames' && isEditableClip(clip);
     const isMotion = timelineMode === 'clips' && clip?.type === 'motion';
     $('#sublayersBtn').hidden = !editable;
+    const alphaLockButton = $('#alphaLockBtn');
+    if (alphaLockButton) {
+      alphaLockButton.hidden = !editable;
+      alphaLockButton.setAttribute('aria-pressed', String(Boolean(activeAlphaLock())));
+    }
     $('#editClipFramesBtn').hidden = !(timelineMode === 'clips' && isEditableClip(clip));
     $('#keyframeBtn').hidden = false;
     $('#stretchFrameBtn').hidden = !editable;
@@ -1416,7 +1422,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     return { x: cx + (vx / len) * r, y: cy + (vy / len) * r };
   }
   function guideShouldSnapTool() {
-    return guideSnapsStrokes() && (tool === 'brush' || tool === 'eraser'
+    return guideSnapsStrokes() && (tool === 'brush' || tool === 'eraser' || tool === 'smudge'
       || (tool === 'shape' && shapeType === 'line'));
   }
   function hitTestRulerGuide(value) {
@@ -2951,6 +2957,24 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const clip = activeClip();
     return timelineMode === 'frames' && isEditableClip(clip) ? activeSublayer(clip) : null;
   }
+  // Alpha Lock: protege la transparencia de la capa activa (la 0.7 lo
+  // aplica de verdad en pincel, formas, relleno y borrador).
+  function activeAlphaLock() {
+    return Boolean(editableTimelineLayer()?.alphaLock);
+  }
+  let alphaMaskCanvas = null;
+  function maskedByFrameAlpha(source, base) {
+    if (!alphaMaskCanvas) alphaMaskCanvas = makeCanvas();
+    const maskContext = alphaMaskCanvas.getContext('2d');
+    maskContext.clearRect(0, 0, W, H);
+    maskContext.globalCompositeOperation = 'source-over';
+    maskContext.globalAlpha = 1;
+    maskContext.drawImage(source, 0, 0);
+    maskContext.globalCompositeOperation = 'destination-in';
+    maskContext.drawImage(base, 0, 0);
+    maskContext.globalCompositeOperation = 'source-over';
+    return alphaMaskCanvas;
+  }
   function syncFrameSelectionUI() {
     const bar = $('#frameSelectionBar');
     if (!bar) return;
@@ -3248,6 +3272,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   function brushIsAvailable(style) {
     if (style === 'solid') return true;
     if (['calligraphy', 'crayon', 'airbrush', 'technical'].includes(style)) return true;
+    // Pinceles nuevos de la 0.7: disponibles sin beta, con trazo diferenciado.
+    if (['pencil', 'ink', 'watercolor', 'charcoal', 'marker', 'pixel'].includes(style)) return true;
     if (!betaPreferences.brushesEnabled) return false;
     if (style === 'storyboard') return betaPreferences.brushStoryboard;
     if (style === 'graphite') return betaPreferences.brushGraphite;
@@ -3264,7 +3290,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   function syncQuickBrush() {
     const style = activeBrushStyle();
-    const toolLabels = { brush: 'Pincel', eraser: 'Borrador', fill: 'Relleno', moveFrame: 'Mover', shape: 'Forma', eyedropper: 'Pipeta' };
+    const toolLabels = { brush: 'Pincel', eraser: 'Borrador', smudge: 'Difuminar', fill: 'Relleno', moveFrame: 'Mover', shape: 'Forma', eyedropper: 'Pipeta' };
     const name = $('#quickBrushName');
     if (name) name.textContent = tool === 'brush' ? (BETA_BRUSH_LABELS[style] || 'Pincel') : (toolLabels[tool] || 'Pincel');
     const badge = $('#quickBrushBadge');
@@ -3272,6 +3298,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const icon = $('#quickBrushIcon');
     if (icon) {
       if (tool === 'eraser') icon.textContent = '⌫';
+      else if (tool === 'smudge') icon.textContent = '≈';
       else if (tool === 'fill') icon.textContent = '◈';
       else if (tool === 'moveFrame') icon.textContent = '⤢';
       else if (tool === 'shape') icon.textContent = '／';
@@ -3353,9 +3380,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   $('#roundTipBtn').addEventListener('click', () => { brushTip = 'round'; updateBrushPreview(); persist(); });
   $('#squareTipBtn').addEventListener('click', () => { brushTip = 'square'; updateBrushPreview(); persist(); });
   const brushPresets = {
-    pencil: { size: 3, opacity: 0.74, smoothing: 0.34, tip: 'round', style: 'solid' },
-    ink: { size: 5, opacity: 1, smoothing: 0.48, tip: 'round', style: 'solid' },
-    marker: { size: 18, opacity: 0.52, smoothing: 0.08, tip: 'square', style: 'solid' },
+    pencil: { size: 4, opacity: 0.8, smoothing: 0.3, tip: 'round', style: 'pencil' },
+    ink: { size: 6, opacity: 1, smoothing: 0.45, tip: 'round', style: 'ink' },
+    marker: { size: 20, opacity: 0.55, smoothing: 0.1, tip: 'square', style: 'marker' },
+    watercolor: { size: 30, opacity: 0.85, smoothing: 0.3, tip: 'round', style: 'watercolor' },
+    charcoal: { size: 16, opacity: 0.75, smoothing: 0.15, tip: 'round', style: 'charcoal' },
+    pixel: { size: 8, opacity: 1, smoothing: 0, tip: 'square', style: 'pixel' },
     storyboard: { size: 20, opacity: 0.62, smoothing: 0.1, tip: 'square', style: 'storyboard' },
     graphite: { size: 5, opacity: 0.82, smoothing: 0.4, tip: 'round', style: 'graphite' },
     shading: { size: 30, opacity: 0.4, smoothing: 0.2, tip: 'round', style: 'shading' },
@@ -3464,13 +3494,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       line: ['／', 'Línea'], rectangle: ['□', 'Rectángulo'], ellipse: ['◯', 'Óvalo'], circle: ['◯', 'Círculo'], polygon: ['⬡', 'Polígono'],
     };
     const labels = {
-      brush: ['✳', 'Pincel'], eraser: ['⌫', 'Borrador'], shape: shapeLabels[shapeType],
+      brush: ['✳', 'Pincel'], eraser: ['⌫', 'Borrador'], smudge: ['≈', 'Difuminar'], shape: shapeLabels[shapeType],
       fill: ['◈', 'Relleno'], eyedropper: ['', 'Pipeta'], moveFrame: ['⤢', 'Mover frame'],
     };
     $('#currentToolIcon').textContent = labels[tool]?.[0] || '✳';
     $('#currentToolName').textContent = labels[tool]?.[1] || 'Pincel';
     syncQuickBrush();
-    art.style.cursor = tool === 'eraser' ? 'cell' : tool === 'moveFrame' ? 'move' : 'crosshair';
+    art.style.cursor = tool === 'eraser' || tool === 'smudge' ? 'cell' : tool === 'moveFrame' ? 'move' : 'crosshair';
     if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
     else drawMain();
   }
@@ -3852,6 +3882,149 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     target.stroke();
     target.restore();
   }
+  // ---- Pinceles nuevos de la 0.7: trazos realmente diferenciados -----------
+  function drawPencilSegment(from, to, target) {
+    // Lápiz: grafito fino y granulado, dos pasadas desviadas con opacidad media.
+    target.save();
+    target.lineCap = 'round';
+    target.lineJoin = 'round';
+    target.strokeStyle = color;
+    target.lineWidth = Math.max(0.8, size * 0.45);
+    for (let pass = 0; pass < 2; pass += 1) {
+      target.globalAlpha = 0.3 + Math.random() * 0.2;
+      const jitter = size * 0.4;
+      const ox = (Math.random() - 0.5) * jitter;
+      const oy = (Math.random() - 0.5) * jitter;
+      target.beginPath();
+      target.moveTo(from.x + ox, from.y + oy);
+      target.lineTo(to.x + ox, to.y + oy);
+      target.stroke();
+    }
+    target.restore();
+  }
+  function drawInkSegment(from, to, target) {
+    // Tinta: opacidad plena y grosor según velocidad (rápido = más fino).
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const speed = Math.min(1, distance / Math.max(6, size * 3));
+    target.save();
+    target.lineCap = 'round';
+    target.lineJoin = 'round';
+    target.strokeStyle = color;
+    target.globalAlpha = 1;
+    target.lineWidth = Math.max(0.8, size * (1.05 - speed * 0.7));
+    target.beginPath();
+    target.moveTo(from.x, from.y);
+    target.lineTo(to.x, to.y);
+    target.stroke();
+    target.restore();
+  }
+  function drawWatercolorSegment(from, to, target) {
+    // Acuarela: manchas suaves translúcidas que se solapan sin acumular oscuro.
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const step = Math.max(3, size * 0.22);
+    const steps = Math.max(1, Math.ceil(distance / step));
+    target.save();
+    target.globalAlpha = 1;
+    for (let index = 0; index <= steps; index += 1) {
+      const t = index / steps;
+      const x = from.x + (to.x - from.x) * t;
+      const y = from.y + (to.y - from.y) * t;
+      const radius = Math.max(2, size * (0.55 + Math.random() * 0.35));
+      const gradient = target.createRadialGradient(x, y, radius * 0.15, x, y, radius);
+      gradient.addColorStop(0, colorWithAlpha(color, 0.12));
+      gradient.addColorStop(0.72, colorWithAlpha(color, 0.06));
+      gradient.addColorStop(1, colorWithAlpha(color, 0));
+      target.fillStyle = gradient;
+      target.beginPath();
+      target.arc(x, y, radius, 0, Math.PI * 2);
+      target.fill();
+    }
+    target.restore();
+  }
+  function drawCharcoalSegment(from, to, target) {
+    // Carboncillo: trazo grueso, granuloso y con moteado.
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const step = Math.max(2, size * 0.18);
+    const steps = Math.max(1, Math.ceil(distance / step));
+    target.save();
+    target.lineCap = 'round';
+    target.strokeStyle = color;
+    for (let pass = 0; pass < 5; pass += 1) {
+      target.globalAlpha = 0.14 + Math.random() * 0.16;
+      target.lineWidth = Math.max(1, size * (0.3 + Math.random() * 0.4));
+      const offset = (Math.random() - 0.5) * size * 0.7;
+      target.beginPath();
+      for (let index = 0; index <= steps; index += 1) {
+        const t = index / steps;
+        const x = from.x + (to.x - from.x) * t + (Math.random() - 0.5) * size * 0.2;
+        const y = from.y + (to.y - from.y) * t + offset + (Math.random() - 0.5) * size * 0.2;
+        if (index === 0) target.moveTo(x, y); else target.lineTo(x, y);
+      }
+      target.stroke();
+    }
+    // Grano: motas puntuales alrededor del trazo.
+    target.globalAlpha = 0.5;
+    target.fillStyle = color;
+    const speckles = Math.max(2, Math.round(steps * 1.5));
+    for (let index = 0; index < speckles; index += 1) {
+      const t = Math.random();
+      const x = from.x + (to.x - from.x) * t + (Math.random() - 0.5) * size;
+      const y = from.y + (to.y - from.y) * t + (Math.random() - 0.5) * size;
+      const grain = Math.max(1, size * 0.12);
+      target.fillRect(Math.round(x), Math.round(y), Math.ceil(grain), Math.ceil(grain));
+    }
+    target.restore();
+  }
+  function drawMarkerSegment(from, to, target) {
+    // Marcador: plumilla rectangular inclinada, sin acumulación dentro del trazo.
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const step = Math.max(1.5, size * 0.14);
+    const steps = Math.max(1, Math.ceil(distance / step));
+    const width = Math.max(3, size);
+    const thick = Math.max(2, size * 0.42);
+    const angle = Math.atan2(to.y - from.y, to.x - from.x) + Math.PI / 4;
+    target.save();
+    target.globalAlpha = 1;
+    target.fillStyle = color;
+    for (let index = 0; index <= steps; index += 1) {
+      const t = index / steps;
+      const x = from.x + (to.x - from.x) * t;
+      const y = from.y + (to.y - from.y) * t;
+      target.save();
+      target.translate(x, y);
+      target.rotate(angle);
+      target.fillRect(-width / 2, -thick / 2, width, thick);
+      target.restore();
+    }
+    target.restore();
+  }
+  function drawPixelSegment(from, to, target) {
+    // Pixel art: rejilla entera, sin antialias y sin suavizado.
+    const cell = Math.max(2, Math.round(size));
+    target.save();
+    target.globalAlpha = 1;
+    target.fillStyle = color;
+    let x0 = Math.round(from.x / cell);
+    let y0 = Math.round(from.y / cell);
+    const x1 = Math.round(to.x / cell);
+    const y1 = Math.round(to.y / cell);
+    const dx = Math.abs(x1 - x0);
+    const dy = -Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1;
+    const sy = y0 < y1 ? 1 : -1;
+    let error = dx + dy;
+    // Limita el número de celdas por segmento (evita bucles con coords enormes).
+    let guard = 0;
+    for (;;) {
+      target.fillRect(x0 * cell, y0 * cell, cell, cell);
+      if ((x0 === x1 && y0 === y1) || guard > 4096) break;
+      const twice = 2 * error;
+      if (twice >= dy) { error += dy; x0 += sx; }
+      if (twice <= dx) { error += dx; y0 += sy; }
+      guard += 1;
+    }
+    target.restore();
+  }
   function drawSegment(from, to) {
     const target = tool === 'brush' && strokeBuffer ? strokeBuffer.getContext('2d') : ctx;
     if (tool === 'brush') {
@@ -3863,6 +4036,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (style === 'crayon') { drawCrayonSegment(from, to, target); return; }
       if (style === 'airbrush') { drawAirbrushSegment(from, to, target); return; }
       if (style === 'technical') { drawTechnicalSegment(from, to, target); return; }
+      if (style === 'pencil') { drawPencilSegment(from, to, target); return; }
+      if (style === 'ink') { drawInkSegment(from, to, target); return; }
+      if (style === 'watercolor') { drawWatercolorSegment(from, to, target); return; }
+      if (style === 'charcoal') { drawCharcoalSegment(from, to, target); return; }
+      if (style === 'marker') { drawMarkerSegment(from, to, target); return; }
+      if (style === 'pixel') { drawPixelSegment(from, to, target); return; }
     }
     target.save();
     setStrokeStyle(target, 1);
@@ -3876,6 +4055,28 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     target.stroke();
     target.restore();
   }
+  // Difuminar: arrastra los píxeles bajo el cursor para mezclar colores.
+  // La opacidad actúa como fuerza de mezcla del trazo.
+  function smudgeAt(from, to) {
+    const patch = Math.max(8, Math.min(96, size * 2.2));
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const distance = Math.hypot(dx, dy);
+    const steps = Math.max(1, Math.min(96, Math.ceil(distance / Math.max(2, patch * 0.3))));
+    const strength = 0.25 + Math.max(0, Math.min(1, opacity)) * 0.6;
+    ctx.save();
+    ctx.globalAlpha = strength;
+    ctx.globalCompositeOperation = 'source-over';
+    for (let index = 1; index <= steps; index += 1) {
+      const t = index / steps;
+      const x = from.x + dx * t;
+      const y = from.y + dy * t;
+      ctx.drawImage(art, from.x - patch / 2, from.y - patch / 2, patch, patch,
+        x - patch / 2, y - patch / 2, patch, patch);
+    }
+    ctx.restore();
+  }
+
   function flushStrokePreview() {
     if (!strokeBase || !strokeBuffer) return;
     ctx.clearRect(0, 0, W, H);
@@ -3883,7 +4084,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, opacity));
     ctx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(strokeBuffer, 0, 0);
+    // Alpha Lock: el trazo nuevo solo se compone donde ya había píxeles.
+    ctx.drawImage(activeAlphaLock() ? maskedByFrameAlpha(strokeBuffer, strokeBase) : strokeBuffer, 0, 0);
     ctx.restore();
   }
 
@@ -4028,6 +4230,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const target = [pixels[start], pixels[start + 1], pixels[start + 2], pixels[start + 3]];
     const replacement = [parseInt(color.slice(1, 3), 16), parseInt(color.slice(3, 5), 16), parseInt(color.slice(5, 7), 16), 255];
     if (target.every((channel, index) => channel === replacement[index])) return;
+    if (activeAlphaLock() && target[3] === 0) {
+      notify('Alpha Lock activo: el relleno no entra en la transparencia');
+      return;
+    }
     const threshold = fillTolerance * 2.55;
     const thresholdSquared = threshold * threshold * 3;
     const visited = new Uint8Array(W * H);
@@ -4160,6 +4366,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       ctx.arc(startPoint.x, startPoint.y, size / 2, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
+    } else if (tool === 'smudge') {
+      // El muestreo ocurre al mover: el primer punto es el origen del arrastre.
+      previousPoint = startPoint;
     }
   }
   $('#stageWrap').addEventListener('pointerdown', (event) => {
@@ -4229,6 +4438,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       fillAt(location);
       return;
     }
+    if (tool === 'eraser' && activeAlphaLock()) {
+      // Con Alpha Lock el borrador no puede crear transparencia: se bloquea
+      // explícitamente en lugar de ignorar el toque en silencio.
+      notify('Alpha Lock activo: el borrador no puede modificar la transparencia');
+      return;
+    }
     gestureMode = 'draw';
     beginDrawing(event);
   });
@@ -4265,6 +4480,14 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       drawSegment(previousPoint, location);
       if (tool === 'brush') flushStrokePreview();
       previousPoint = location;
+    } else if (tool === 'smudge') {
+      let location = {
+        x: previousPoint.x + (rawLocation.x - previousPoint.x) * 0.5,
+        y: previousPoint.y + (rawLocation.y - previousPoint.y) * 0.5,
+      };
+      if (guideShouldSnapTool()) location = snapPointToGuide(location);
+      smudgeAt(previousPoint, location);
+      previousPoint = location;
     } else {
       renderShape(guideShouldSnapTool() ? snapPointToGuide(rawLocation) : rawLocation);
     }
@@ -4275,12 +4498,16 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     drawPointerId = null;
     if (tool === 'shape') {
       renderShape(guideShouldSnapTool() ? snapPointToGuide(point(event)) : point(event));
-      ctx.drawImage(preview, 0, 0);
+      if (activeAlphaLock() && strokeBase) ctx.drawImage(maskedByFrameAlpha(preview, strokeBase), 0, 0);
+      else ctx.drawImage(preview, 0, 0);
       pctx.clearRect(0, 0, W, H);
     } else {
       let last = point(event);
       if (guideShouldSnapTool()) last = snapPointToGuide(last);
-      if (Math.hypot(last.x - previousPoint.x, last.y - previousPoint.y) > 0.5) drawSegment(previousPoint, last);
+      if (Math.hypot(last.x - previousPoint.x, last.y - previousPoint.y) > 0.5) {
+        if (tool === 'smudge') smudgeAt(previousPoint, last);
+        else drawSegment(previousPoint, last);
+      }
       if (tool === 'brush') flushStrokePreview();
     }
     commitCanvasToCurrentFrame();
@@ -5470,6 +5697,16 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     notify(rulerGuide.visible ? 'Regla visible · el trazo se ajusta a la guía' : 'Regla oculta · el trazo ya no se ajusta');
   });
   $('#rulerClearBtn').addEventListener('click', () => setRulerGuideActive(false));
+  $('#alphaLockBtn').addEventListener('click', () => {
+    const layer = editableTimelineLayer();
+    if (!layer) return notify('Alpha Lock solo funciona en capas de dibujo');
+    layer.alphaLock = !layer.alphaLock;
+    updateFrameEditorControls();
+    persist();
+    notify(layer.alphaLock
+      ? 'Alpha Lock activo: la transparencia de la capa está protegida'
+      : 'Alpha Lock desactivado');
+  });
   function applyCameraCrop(frameNumber) {
     const stage = $('#canvasStage');
     const cameraClip = activeCameraAt(frameNumber);
@@ -6856,6 +7093,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const key = event.key.toLowerCase();
     if (key === 'b') setTool('brush');
     if (key === 'e') setTool('eraser');
+    if (key === 's') setTool('smudge');
     if (key === 'i') $('#imageInput').click();
     if (key === 'l') { setShapeType('line'); setTool('shape'); }
     if (key === 'r') { setShapeType('rectangle'); setTool('shape'); }
@@ -6938,6 +7176,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
           current: Math.max(0, Math.min(Number(rawLayer.current) || 0, Math.max(0, layerFrames.length - 1))),
           visible: rawLayer.visible !== false,
           locked: rawLayer.locked === true,
+          alphaLock: rawLayer.alphaLock === true,
           opacity: Number.isFinite(Number(rawLayer.opacity)) ? Math.max(0, Math.min(1, Number(rawLayer.opacity))) : 1,
           keyframes: normalizedKeyframes(rawLayer.keyframes, Math.max(0, layerFrames.length - 1)),
         };

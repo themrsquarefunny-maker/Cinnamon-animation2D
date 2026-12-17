@@ -43,6 +43,7 @@ const dom = new JSDOM(html, {
         fillRect(x, y, w, h) { record('fillRect', { x, y, w, h }); },
         stroke() { record('stroke'); },
         fill() { record('fill'); },
+        putImageData() { record('putImageData'); },
       };
       return new Proxy(target, {
         get(t, prop) {
@@ -50,7 +51,13 @@ const dom = new JSDOM(html, {
           if (typeof prop === 'symbol') return undefined;
           return () => {};
         },
-        set(t, prop, value) { t[prop] = value; return true; },
+        set(t, prop, value) {
+          if (prop === 'lineWidth' || prop === 'globalAlpha' || prop === 'globalCompositeOperation') {
+            canvas.__draws.push({ type: prop, value });
+          }
+          t[prop] = value;
+          return true;
+        },
       });
     };
     window.HTMLCanvasElement.prototype.getContext = function getContext() {
@@ -350,20 +357,23 @@ const canvasH = $('#artCanvas').height;
 const canvasW = $('#artCanvas').width;
 
 // Aís los dibujos producidos desde un punto concreto (los lienzos nuevos o
-// las llamadas nuevas de los existentes), ignorando la guía.
+// las llamadas nuevos de los existentes), ignorando la guía.
 const captureFrom = () => {
   const seen = new Map(window.__canvases.map((c) => [c, (c.__draws || []).length]));
   return () => {
     const points = [];
+    const records = [];
+    const artImages = [];
     let painted = false;
     window.__canvases.forEach((c) => {
       const from = seen.get(c) ?? 0;
       (c.__draws || []).slice(from).forEach((d) => {
+        records.push({ canvas: c, draw: d });
         if (c !== $('#guideCanvas') && (d.type === 'moveTo' || d.type === 'lineTo')) points.push(d);
-        if (c === $('#artCanvas') && d.type === 'drawImage') painted = true;
+        if (c === $('#artCanvas') && d.type === 'drawImage') { painted = true; artImages.push(d.source); }
       });
     });
-    return { points, painted };
+    return { points, records, artImages, painted };
   };
 };
 const stroke = async (pointerId, from, to, extras = []) => {
@@ -483,6 +493,125 @@ await sleep(60);
   const guideGone = draws.slice(lastClear + 1).every((d) => d.type !== 'lineTo');
   check('regresión: quitar la regla desactiva la guía',
     $('#rulerBar').hidden === true && $('#rulerToggle').getAttribute('aria-pressed') === 'false' && guideGone);
+}
+
+// ---------------------------------------------------------------------------
+// 4) Alpha Lock: protege de verdad la transparencia de la capa
+// ---------------------------------------------------------------------------
+click($('[data-tool="brush"]'));
+click($('[data-preset="technical"]'));
+await sleep(60);
+click($('#alphaLockBtn'));
+await sleep(450);
+check('regresión: Alpha Lock se activa desde la barra de contexto',
+  $('#alphaLockBtn').getAttribute('aria-pressed') === 'true');
+check('regresión: Alpha Lock se guarda en el proyecto',
+  (window.localStorage.getItem('lig-projects-v1') || '').includes('"alphaLock":true'));
+{
+  // Con Alpha Lock el trazo se enmascara con la alfa previa (destination-in
+  // en el lienzo de máscara) antes de componerse sobre el fotograma.
+  const { records } = await stroke(101, { x: 300, y: 300 }, { x: 520, y: 340 });
+  const masked = records.some(({ draw }) => draw.type === 'globalCompositeOperation' && draw.value === 'destination-in');
+  check('regresión: con Alpha Lock el trazo se enmascara con la alfa previa', masked);
+}
+{
+  // El borrador queda bloqueado: no debe tocar el lienzo.
+  click($('[data-tool="eraser"]'));
+  await sleep(60);
+  const capture = captureFrom();
+  const opts = { bubbles: true, pointerId: 102, pointerType: 'mouse' };
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerdown', { ...opts, clientX: 400, clientY: 400 }));
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerup', { ...opts, clientX: 440, clientY: 440 }));
+  await sleep(60);
+  const { artImages } = capture();
+  check('regresión: con Alpha Lock el borrador no modifica la capa', artImages.length === 0,
+    `${artImages.length} operaciones`);
+  click($('[data-tool="brush"]'));
+  await sleep(40);
+}
+{
+  // El relleno no entra en la transparencia bloqueada…
+  click($('[data-tool="fill"]'));
+  await sleep(60);
+  const capture = captureFrom();
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, pointerId: 103, clientY: 400, clientX: 400 }));
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerup', { bubbles: true, pointerId: 103, clientY: 400, clientX: 400 }));
+  await sleep(60);
+  const lockedWrites = capture().records.filter(({ draw }) => draw.type === 'putImageData').length;
+  check('regresión: con Alpha Lock el relleno no pinta transparencia', lockedWrites === 0, `${lockedWrites} escrituras`);
+  // …y sin Alpha Lock sí rellena.
+  click($('#alphaLockBtn'));
+  await sleep(60);
+  const capture2 = captureFrom();
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, pointerId: 104, clientX: 400, clientY: 400 }));
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerup', { bubbles: true, pointerId: 104, clientX: 400, clientY: 400 }));
+  await sleep(60);
+  const freeWrites = capture2().records.filter(({ draw }) => draw.type === 'putImageData').length;
+  check('regresión: sin Alpha Lock el relleno funciona', freeWrites >= 1, `${freeWrites} escrituras`);
+  click($('[data-tool="brush"]'));
+  await sleep(40);
+}
+
+// ---------------------------------------------------------------------------
+// 5) Difuminar: arrastra y mezcla los colores del lienzo
+// ---------------------------------------------------------------------------
+click($('[data-tool="smudge"]'));
+await sleep(60);
+check('regresión: la herramienta Difuminar se activa', $('#currentToolName').textContent === 'Difuminar');
+{
+  const { artImages } = await stroke(105, { x: 300, y: 300 }, { x: 520, y: 360 });
+  const selfCopy = artImages.some((source) => source === $('#artCanvas'));
+  check('regresión: difuminar arrastra los píxeles del propio lienzo', selfCopy,
+    `${artImages.length} copias`);
+}
+click($('[data-tool="brush"]'));
+
+// ---------------------------------------------------------------------------
+// 6) Pinceles nuevos con trazo diferenciado
+// ---------------------------------------------------------------------------
+const strokeRecordsFor = async (preset, pointerId) => {
+  click($(`[data-preset="${preset}"]`));
+  await sleep(50);
+  const { records } = await stroke(pointerId, { x: 300, y: 300 }, { x: 520, y: 340 });
+  // Los lienzos desvinculados del DOM son el búfer del trazo.
+  return records.filter(({ canvas }) => !canvas.isConnected);
+};
+{
+  const records = await strokeRecordsFor('pencil', 111);
+  const strokes = records.filter(({ draw }) => draw.type === 'stroke').length;
+  check('regresión: el lápiz traza pasadas granuladas múltiples', strokes >= 4, `${strokes} trazos`);
+}
+{
+  const records = await strokeRecordsFor('ink', 112);
+  const widths = [...new Set(records.filter(({ draw }) => draw.type === 'lineWidth').map(({ draw }) => Number(draw.value.toFixed(3))))];
+  check('regresión: la tinta modula el grosor con la velocidad', widths.length >= 2, `grosor ${widths.join('/')}`);
+}
+{
+  const records = await strokeRecordsFor('watercolor', 113);
+  const fills = records.filter(({ draw }) => draw.type === 'fill').length;
+  check('regresión: la acuarela dibuja manchas suaves múltiples', fills >= 3, `${fills} manchas`);
+}
+{
+  const records = await strokeRecordsFor('charcoal', 114);
+  const strokes = records.filter(({ draw }) => draw.type === 'stroke').length;
+  const grains = records.filter(({ draw }) => draw.type === 'fillRect').length;
+  check('regresión: el carboncillo usa pasadas gruesas con grano', strokes >= 5 && grains >= 2,
+    `${strokes} trazos · ${grains} motas`);
+}
+{
+  const records = await strokeRecordsFor('marker', 115);
+  const stamps = records.filter(({ draw }) => draw.type === 'fillRect').length;
+  const localStamp = records.find(({ draw }) => draw.type === 'fillRect');
+  check('regresión: el marcador estampa plumilla inclinada', stamps >= 5 && localStamp.draw.x < 0,
+    `${stamps} sellos`);
+}
+{
+  const records = await strokeRecordsFor('pixel', 116);
+  const cells = records.filter(({ draw }) => draw.type === 'fillRect');
+  const aligned = cells.length >= 4 && cells.every(({ draw }) => draw.x % 8 === 0 && draw.y % 8 === 0);
+  const noLines = records.filter(({ draw }) => draw.type === 'lineTo').length === 0;
+  check('regresión: pixel art usa rejilla entera sin trazos suaves', aligned && noLines,
+    `${cells.length} celdas · ${records.filter(({ draw }) => draw.type === 'lineTo').length} líneas`);
 }
 
 check('sin errores de ejecución en consola', errors.length === 0, errors.slice(0, 3).join(' | '));
