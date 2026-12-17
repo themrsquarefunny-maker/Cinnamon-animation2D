@@ -1,0 +1,207 @@
+/* Cinnamon 0.7 · regla guía, alpha lock, texto, pinceles y huesos (beta) */
+
+/* 1. Regla guía: lienzo de guía independiente del arte (nunca se exporta). */
+.guide-layer {
+  z-index: 7;
+  pointer-events: none;
+}
+.ruler-bar {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid #3b3d47;
+  border-radius: 999px;
+  background: rgba(21, 22, 27, 0.94);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+}
+.ruler-bar[hidden] { display: none; }
+.ruler-bar button {
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid #34363f;
+  border-radius: 999px;
+  background: #22232a;
+  color: #cfced4;
+  font: 600 11px var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ruler-bar button:hover { background: #2c2d36; color: #fff; }
+.ruler-bar button[aria-pressed="true"] {
+  border-color: #e9896e;
+  background: #3a2826;
+  color: #f4a58d;
+}
+.ruler-bar #rulerClearBtn { color: #e8a294; }
+
+/* 2. Alpha Lock: interruptor en la barra de contexto. */
+#alphaLockBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid #34363f;
+  border-radius: 7px;
+  background: #1d1e24;
+  color: #b7b6be;
+  font: 600 10px var(--sans);
+  cursor: pointer;
+}
+#alphaLockBtn:hover { background: #2a2b33; }
+#alphaLockBtn[aria-pressed="true"] {
+  border-color: #e9896e;
+  background: #3a2826;
+  color: #f4a58d;
+}
+#alphaLockBtn .alpha-lock-glyph { font-size: 12px; line-height: 1; }
+
+/* 3. Modal de texto y fuentes. */
+.text-modal {
+  width: min(440px, calc(100vw - 28px));
+  padding: 20px;
+  border: 1px solid #393a42;
+  border-radius: 14px;
+  background: #1b1c22;
+  box-shadow: 0 24px 90px rgba(0, 0, 0, 0.55);
+}
+.text-modal textarea {
+  width: 100%;
+  min-height: 92px;
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid #41424b;
+  border-radius: 9px;
+  background: #24252c;
+  color: #f1eff4;
+  font: 14px/1.45 var(--sans);
+  resize: vertical;
+}
+.text-modal textarea:focus { outline: none; border-color: #ec896f; }
+.text-modal-controls {
+  display: grid;
+  grid-template-columns: 1fr 92px 74px;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.text-modal-controls select,
+.text-modal-controls input[type="number"] {
+  min-width: 0;
+  height: 36px;
+  padding: 0 8px;
+  border: 1px solid #41424b;
+  border-radius: 8px;
+  background: #24252c;
+  color: #e9e7ee;
+  font: 12px var(--sans);
+}
+.text-modal-controls input[type="color"] {
+  width: 100%;
+  height: 36px;
+  padding: 3px;
+  border: 1px solid #41424b;
+  border-radius: 8px;
+  background: #24252c;
+  cursor: pointer;
+}
+.text-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.text-modal-actions .button { min-height: 34px; }
+.text-font-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #9a99a3;
+  font: 10px var(--mono);
+}
+.text-font-row button {
+  border: 1px solid #34363f;
+  border-radius: 7px;
+  background: #22232a;
+  color: #cfced4;
+  font: 600 10px var(--sans);
+  min-height: 28px;
+  padding: 0 10px;
+  cursor: pointer;
+}
+.text-font-row button:hover { background: #2c2d36; }
+
+/* 4. Panel de pinceles nuevos. */
+.preset-mark.watercolor-mark { color: #79b8e8; }
+.preset-mark.charcoal-mark { color: #b9b7c4; }
+.preset-mark.pixel-mark { color: #8fd6b2; }
+.preset-mark.pencil-mark { color: #c9c7d2; }
+.preset-mark.ink-mark { color: #9aa4ff; }
+.preset-mark.marker-mark { color: #f2b84b; }
+
+/* 5. Huesos (beta). */
+.bones-bar {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid #3b3d47;
+  border-radius: 999px;
+  background: rgba(21, 22, 27, 0.94);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+}
+.bones-bar[hidden] { display: none; }
+.bones-bar .bones-beta-chip {
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: #392822;
+  color: #f29a7e;
+  font: 700 9px var(--mono);
+  letter-spacing: 0.8px;
+}
+.bones-bar button {
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid #34363f;
+  border-radius: 999px;
+  background: #22232a;
+  color: #cfced4;
+  font: 600 11px var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bones-bar button:hover { background: #2c2d36; color: #fff; }
+.bones-bar button[aria-pressed="true"] {
+  border-color: #e9896e;
+  background: #3a2826;
+  color: #f4a58d;
+}
+.bones-bar .bones-hint {
+  color: #8f8e99;
+  font: 10px var(--sans);
+  padding: 0 6px;
+  white-space: nowrap;
+}
+
+/* 6. Galería de proyectos: separación entre filas y tarjetas equilibrada. */
+.project-list {
+  row-gap: 14px;
+}
+
+@media (max-width: 760px), (orientation: portrait) {
+  .ruler-bar { top: 8px; gap: 4px; padding: 5px 6px; }
+  .ruler-bar button { min-height: 34px; padding: 0 9px; font-size: 10px; }
+  .bones-bar { bottom: 8px; gap: 4px; padding: 5px 6px; flex-wrap: wrap; justify-content: center; max-width: calc(100vw - 16px); }
+  .bones-bar .bones-hint { display: none; }
+  #alphaLockBtn { min-height: 32px; }
+}

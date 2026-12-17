@@ -19,8 +19,11 @@ const dom = new JSDOM(html, {
   virtualConsole: vc,
   beforeParse(window) {
     const gradient = { addColorStop() {} };
+    window.__canvases = [];
     const makeCtx = (canvas) => {
       canvas.__draws = [];
+      window.__canvases.push(canvas);
+      const record = (type, extra = {}) => canvas.__draws.push({ type, ...extra });
       const target = {
         canvas,
         getImageData: (x, y, w = 1, h = 1) => ({ data: new Uint8ClampedArray(Math.max(1, w * h * 4)), width: w, height: h }),
@@ -32,8 +35,14 @@ const dom = new JSDOM(html, {
         isPointInPath: () => false,
         isPointInStroke: () => false,
         getLineDash: () => [],
-        drawImage(source, ...rest) { canvas.__draws.push({ type: 'drawImage', source }); },
-        clearRect() { canvas.__draws.push({ type: 'clearRect' }); },
+        drawImage(source, ...rest) { record('drawImage', { source }); },
+        clearRect() { record('clearRect'); },
+        moveTo(x, y) { record('moveTo', { x, y }); },
+        lineTo(x, y) { record('lineTo', { x, y }); },
+        arc(x, y, r) { record('arc', { x, y, r }); },
+        fillRect(x, y, w, h) { record('fillRect', { x, y, w, h }); },
+        stroke() { record('stroke'); },
+        fill() { record('fill'); },
       };
       return new Proxy(target, {
         get(t, prop) {
@@ -328,6 +337,152 @@ await sleep(80);
   check('regresión: al cambiar de capa la cebolla usa los fotogramas de esa capa',
     f.length > 2 && sameSet(onionDraws(), [f[0], f[2]]),
     `celdas ${f.length} · dibujos ${onionDraws().length}`);
+}
+
+// ---------------------------------------------------------------------------
+// 3) Regla guía: restricción real del trazo, ajustes, bloqueo y visibilidad
+// ---------------------------------------------------------------------------
+const stageEl = $('#canvasStage');
+Object.defineProperty(stageEl, 'offsetWidth', { configurable: true, value: 1280 });
+Object.defineProperty(stageEl, 'offsetHeight', { configurable: true, value: 720 });
+$('#stageWrap').setPointerCapture = () => {};
+const canvasH = $('#artCanvas').height;
+const canvasW = $('#artCanvas').width;
+
+// Aís los dibujos producidos desde un punto concreto (los lienzos nuevos o
+// las llamadas nuevas de los existentes), ignorando la guía.
+const captureFrom = () => {
+  const seen = new Map(window.__canvases.map((c) => [c, (c.__draws || []).length]));
+  return () => {
+    const points = [];
+    let painted = false;
+    window.__canvases.forEach((c) => {
+      const from = seen.get(c) ?? 0;
+      (c.__draws || []).slice(from).forEach((d) => {
+        if (c !== $('#guideCanvas') && (d.type === 'moveTo' || d.type === 'lineTo')) points.push(d);
+        if (c === $('#artCanvas') && d.type === 'drawImage') painted = true;
+      });
+    });
+    return { points, painted };
+  };
+};
+const stroke = async (pointerId, from, to, extras = []) => {
+  const opts = { bubbles: true, pointerId, pointerType: 'mouse' };
+  const capture = captureFrom();
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerdown', { ...opts, clientX: from.x, clientY: from.y }));
+  [{ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 }, ...extras].forEach((mid) => {
+    $('#artCanvas').dispatchEvent(new window.PointerEvent('pointermove', { ...opts, clientX: mid.x, clientY: mid.y }));
+  });
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointermove', { ...opts, clientX: to.x, clientY: to.y }));
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerup', { ...opts, clientX: to.x, clientY: to.y }));
+  await sleep(80);
+  return capture();
+};
+
+click($('[data-preset="technical"]'));
+await sleep(60);
+click($('#rulerToggle'));
+await sleep(60);
+check('regresión: la regla se activa con su barra de control',
+  $('#rulerBar').hidden === false && $('#rulerToggle').getAttribute('aria-pressed') === 'true');
+check('regresión: la regla dibuja su guía en el lienzo de guía',
+  ($('#guideCanvas').__draws || []).some((d) => d.type === 'lineTo'));
+
+// Trazo con regla recta: todos los puntos quedan sobre la línea (y = H/2).
+{
+  const { points, painted } = await stroke(91, { x: 200, y: 120 }, { x: 700, y: 90 }, [{ x: 420, y: 520 }]);
+  const onLine = points.length >= 2 && points.every((p) => Math.abs(p.y - canvasH / 2) < 0.01);
+  check('regresión: el trazo real se restringe a la línea de la regla', onLine,
+    `${points.length} puntos, y=${[...new Set(points.map((p) => Math.round(p.y)))].join('/')}`);
+  check('regresión: con la regla activa el pincel sigue pintando', painted);
+}
+
+// La guía nunca se pinta en el arte ni en los fotogramas.
+{
+  const leaked = window.__canvases.some((c) => (c.__draws || [])
+    .some((d) => d.type === 'drawImage' && d.source === $('#guideCanvas')));
+  check('regresión: la guía no se pinta en ningún fotograma ni en el arte', !leaked);
+}
+
+// Mover la regla desde el agarre central y volver a trazar.
+{
+  const opts = { bubbles: true, pointerId: 92, pointerType: 'mouse' };
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerdown', { ...opts, clientX: canvasW / 2, clientY: canvasH / 2 }));
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointermove', { ...opts, clientX: canvasW / 2, clientY: canvasH / 2 - 160 }));
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerup', { ...opts, clientX: canvasW / 2, clientY: canvasH / 2 - 160 }));
+  await sleep(60);
+  const { points } = await stroke(93, { x: 180, y: 100 }, { x: 640, y: 620 });
+  const movedY = canvasH / 2 - 160;
+  check('regresión: la regla se desplaza y el trazo sigue su nueva posición',
+    points.length >= 2 && points.every((p) => Math.abs(p.y - movedY) < 0.01),
+    `y=${[...new Set(points.map((p) => Math.round(p.y)))].join('/')}`);
+}
+
+// Bloquear: la regla no se mueve y el trazo sigue ajustándose.
+click($('#rulerLockBtn'));
+await sleep(60);
+check('regresión: la regla se bloquea desde su barra',
+  $('#rulerLockBtn').getAttribute('aria-pressed') === 'true' && $('#rulerLockBtn').textContent === 'Bloqueada');
+{
+  const opts = { bubbles: true, pointerId: 94, pointerType: 'mouse' };
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerdown', { ...opts, clientX: canvasW / 2, clientY: canvasH / 2 - 160 }));
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointermove', { ...opts, clientX: canvasW / 2, clientY: 300 }));
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerup', { ...opts, clientX: canvasW / 2, clientY: 300 }));
+  await sleep(60);
+  const guideDraws = $('#guideCanvas').__draws || [];
+  let guideLastClear = -1;
+  guideDraws.forEach((d, i) => { if (d.type === 'clearRect') guideLastClear = i; });
+  const guideYs = guideDraws.slice(guideLastClear + 1).filter((d) => d.type === 'lineTo').map((d) => d.y);
+  const movedY = canvasH / 2 - 160;
+  const stillInPlace = guideYs.length > 0 && guideYs.every((y) => Math.abs(y - movedY) < 0.01);
+  const { points } = await stroke(95, { x: 220, y: 140 }, { x: 660, y: 540 });
+  check('regresión: con la regla bloqueada el arrastre no la mueve', stillInPlace,
+    `y guía=${[...new Set(guideYs.map((y) => Math.round(y)))].join('/')}`);
+  check('regresión: con la regla bloqueada el trazo sigue ajustándose',
+    points.length >= 2 && points.every((p) => Math.abs(p.y - movedY) < 0.01),
+    `y=${[...new Set(points.map((p) => Math.round(p.y)))].join('/')}`);
+}
+click($('#rulerLockBtn'));
+await sleep(40);
+
+// Regla circular: el trazo se ajusta a la circunferencia.
+click($('#rulerTypeBtn'));
+await sleep(60);
+check('regresión: la regla cambia a círculo', $('#rulerTypeBtn').textContent.includes('Círculo'));
+{
+  // El trazo empieza lejos del tirador del borde para no capturar la regla.
+  const radius = Math.min(canvasW, canvasH) * 0.3;
+  const from = { x: canvasW / 2 + radius * 0.5, y: canvasH / 2 - radius * 0.866 };
+  const { points } = await stroke(96, from, { x: canvasW / 2, y: canvasH / 2 + radius }, [{ x: canvasW / 2 - radius * 0.7, y: canvasH / 2 - radius * 0.7 }]);
+  const onCircle = points.length >= 2 && points.every((p) => Math.abs(Math.hypot(p.x - canvasW / 2, p.y - canvasH / 2) - radius) < 0.5);
+  check('regresión: el trazo real se restringe al círculo de la regla', onCircle,
+    `${points.length} puntos, radios=${[...new Set(points.map((p) => Math.round(Math.hypot(p.x - canvasW / 2, p.y - canvasH / 2))))].join('/')}`);
+}
+
+// Ocultar: la regla deja de restringir el trazo.
+click($('#rulerTypeBtn'));
+await sleep(40);
+click($('#rulerVisibleBtn'));
+await sleep(60);
+check('regresión: ocultar la regla actualiza su control',
+  $('#rulerVisibleBtn').getAttribute('aria-pressed') === 'true' && $('#rulerVisibleBtn').textContent === 'Mostrar');
+{
+  const { points } = await stroke(97, { x: 260, y: 140 }, { x: 700, y: 500 });
+  const rawStart = points.some((p) => Math.abs(p.y - 140) < 0.01);
+  check('regresión: con la regla oculta el trazo sigue libre', rawStart && points.length >= 2,
+    `y=${[...new Set(points.map((p) => Math.round(p.y)))].join('/')}`);
+}
+
+// Quitar: desactiva la guía y la barra.
+click($('#rulerClearBtn'));
+await sleep(60);
+{
+  const draws = $('#guideCanvas').__draws || [];
+  let lastClear = -1;
+  draws.forEach((d, i) => { if (d.type === 'clearRect') lastClear = i; });
+  const guideGone = draws.slice(lastClear + 1).every((d) => d.type !== 'lineTo');
+  check('regresión: quitar la regla desactiva la guía',
+    $('#rulerBar').hidden === true && $('#rulerToggle').getAttribute('aria-pressed') === 'false' && guideGone);
 }
 
 check('sin errores de ejecución en consola', errors.length === 0, errors.slice(0, 3).join(' | '));

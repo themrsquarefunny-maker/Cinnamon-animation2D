@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="alpha11-ui.css" />
   <link rel="stylesheet" href="alpha12-ui.css" />
   <link rel="stylesheet" href="alpha065-ui.css" />
+  <link rel="stylesheet" href="cinnamon07-ui.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -53,6 +54,7 @@
           <button class="tool" id="resourcesTool" title="Recursos y símbolos (bocas, ojos, etc.)" aria-label="Abrir recursos y símbolos"><svg viewBox="0 0 24 24"><path d="M12 3 4 7.5 12 12l8-4.5L12 3Z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></svg></button>
           <button class="tool" id="onionBtn" title="Piel de cebolla" aria-label="Piel de cebolla"><svg viewBox="0 0 24 24"><path d="M12 3c-4.5 0-8 3.6-8 8.1 0 4.2 3.6 8.9 8 8.9s8-4.7 8-8.9C20 6.6 16.5 3 12 3Z"/><path d="M12 3V1M9 6c1-1 2-1 3-1"/></svg></button>
           <button class="tool" id="gridBtn" title="Cuadrícula" aria-label="Cuadrícula"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg></button>
+          <button class="tool" id="rulerToggle" title="Regla guía (G): el trazo se ajusta a la guía" aria-label="Regla guía" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 16 16 3l5 5L8 21z"/><path d="M7 12l2 2M10 9l2 2M13 6l2 2"/></svg></button>
         </div>
         <div class="rail-bottom"><button class="tool" id="helpBtn" title="Atajos de teclado" aria-label="Ayuda"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 4.5 1.5c-1.4 1-2.1 1.5-2.1 3M12 17.5h.01"/></svg></button></div>
       </aside>
@@ -72,7 +74,14 @@
             <canvas id="artCanvas" class="paper-layer" aria-label="Lienzo de animación"></canvas>
             <canvas id="sublayerAboveCanvas" class="paper-layer" aria-hidden="true"></canvas>
             <canvas id="previewCanvas" class="paper-layer" aria-hidden="true"></canvas>
+            <canvas id="guideCanvas" class="paper-layer guide-layer" aria-hidden="true"></canvas>
             <div class="canvas-grid" id="canvasGrid"></div>
+          </div>
+          <div class="ruler-bar" id="rulerBar" hidden>
+            <button type="button" id="rulerTypeBtn" title="Cambiar tipo de regla">╱ Línea</button>
+            <button type="button" id="rulerLockBtn" aria-pressed="false" title="Bloquear o desbloquear la posición de la regla">Bloquear</button>
+            <button type="button" id="rulerVisibleBtn" aria-pressed="true" title="Mostrar u ocultar la regla">Ocultar</button>
+            <button type="button" id="rulerClearBtn" title="Quitar la regla (G)">Quitar</button>
           </div>
           <div class="gesture-hud" id="gestureHud" aria-live="polite"><span class="gesture-hud-dot"></span><span id="gestureHudText">VISTA · 100% · 0°</span></div>
           <div class="gesture-hint" id="gestureHint">Dos dedos: pellizca para acercar y gira para rotar · modo mano: arrastra para mover</div>

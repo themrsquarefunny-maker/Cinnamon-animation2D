@@ -23,7 +23,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   const framesRow = $('#framesRow');
   const ruler = $('#frameRuler');
   const playhead = $('#playhead');
-  [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview].forEach((canvas) => {
+  const guideCanvas = $('#guideCanvas');
+  [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview, guideCanvas].forEach((canvas) => {
     canvas.width = W;
     canvas.height = H;
   });
@@ -34,10 +35,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   const sbctx = sublayerBelowCanvas.getContext('2d');
   const sactx = sublayerAboveCanvas.getContext('2d');
   const pctx = preview.getContext('2d');
+  const gctx = guideCanvas.getContext('2d');
   function setProjectCanvasSize(width, height) {
     W = Math.max(64, Math.min(4096, Math.round(Number(width) || 1280)));
     H = Math.max(64, Math.min(4096, Math.round(Number(height) || 720)));
-    [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview].forEach((canvas) => {
+    [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview, guideCanvas].forEach((canvas) => {
       canvas.width = W;
       canvas.height = H;
     });
@@ -66,6 +68,14 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let inlineStretchHistoryKey = '';
   let stretchGripDragState = null;
   let lastGripDragEnd = 0;
+  // Regla guía: vive en su propio lienzo (#guideCanvas), nunca se pinta en el
+  // arte ni entra en la exportación; solo restringe los trazos al activarse.
+  const rulerGuide = {
+    active: false, visible: true, locked: false, type: 'line',
+    line: { x1: 0, y1: 0, x2: 0, y2: 0 },
+    circle: { cx: 0, cy: 0, r: 0 },
+  };
+  let guideDrag = null;
   let lastFrameTap = { index: -1, time: 0 };
   let lastClipTap = { id: '', time: 0 };
   let editingClipSettingsId = '';
@@ -1271,6 +1281,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     }
     drawOnion();
     drawFrameTransformOverlay();
+    drawRulerGuide();
     updateBrushPreview();
   }
 
@@ -1307,6 +1318,198 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       drawNeighbor(previous, betaPreferences.onionPrevColor || '#f37c65', alpha);
       drawNeighbor(next, betaPreferences.onionNextColor || '#5c9bea', alpha * 0.72);
     }
+  }
+
+  // ---- Regla guía (guías de dibujo) ---------------------------------------
+  function drawRulerGuide() {
+    if (!gctx) return;
+    gctx.clearRect(0, 0, W, H);
+    if (!rulerGuide.active || !rulerGuide.visible) return;
+    gctx.save();
+    const accent = rulerGuide.locked ? '#9d9fb2' : '#f4775d';
+    if (rulerGuide.type === 'line') {
+      const { x1, y1, x2, y2 } = rulerGuide.line;
+      gctx.lineCap = 'round';
+      gctx.setLineDash([11, 8]);
+      gctx.strokeStyle = 'rgba(9, 10, 13, 0.9)';
+      gctx.lineWidth = 6;
+      gctx.beginPath();
+      gctx.moveTo(x1, y1);
+      gctx.lineTo(x2, y2);
+      gctx.stroke();
+      gctx.strokeStyle = accent;
+      gctx.lineWidth = 2.5;
+      gctx.beginPath();
+      gctx.moveTo(x1, y1);
+      gctx.lineTo(x2, y2);
+      gctx.stroke();
+      gctx.setLineDash([]);
+      if (!rulerGuide.locked) {
+        [{ x: x1, y: y1 }, { x: x2, y: y2 }].forEach((handle) => {
+          gctx.beginPath();
+          gctx.arc(handle.x, handle.y, 9, 0, Math.PI * 2);
+          gctx.fillStyle = '#17181d';
+          gctx.fill();
+          gctx.lineWidth = 2.5;
+          gctx.strokeStyle = accent;
+          gctx.stroke();
+        });
+        // Agarre central: mover la regla sin capturar los trazos que la siguen.
+        gctx.beginPath();
+        gctx.arc((x1 + x2) / 2, (y1 + y2) / 2, 8, 0, Math.PI * 2);
+        gctx.fillStyle = accent;
+        gctx.fill();
+        gctx.lineWidth = 2.5;
+        gctx.strokeStyle = '#17181d';
+        gctx.stroke();
+      }
+    } else {
+      const { cx, cy, r } = rulerGuide.circle;
+      gctx.lineCap = 'round';
+      gctx.setLineDash([11, 8]);
+      gctx.strokeStyle = 'rgba(9, 10, 13, 0.9)';
+      gctx.lineWidth = 6;
+      gctx.beginPath();
+      gctx.arc(cx, cy, Math.max(1, r), 0, Math.PI * 2);
+      gctx.stroke();
+      gctx.strokeStyle = accent;
+      gctx.lineWidth = 2.5;
+      gctx.beginPath();
+      gctx.arc(cx, cy, Math.max(1, r), 0, Math.PI * 2);
+      gctx.stroke();
+      gctx.setLineDash([]);
+      gctx.beginPath();
+      gctx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+      gctx.fillStyle = accent;
+      gctx.fill();
+      if (!rulerGuide.locked) {
+        gctx.beginPath();
+        gctx.arc(cx + Math.max(1, r), cy, 9, 0, Math.PI * 2);
+        gctx.fillStyle = '#17181d';
+        gctx.fill();
+        gctx.lineWidth = 2.5;
+        gctx.strokeStyle = accent;
+        gctx.stroke();
+      }
+    }
+    gctx.restore();
+  }
+  function guideSnapsStrokes() {
+    return Boolean(rulerGuide.active && rulerGuide.visible && !navigationMode);
+  }
+  function snapPointToGuide(value) {
+    if (!guideSnapsStrokes() || !value) return value;
+    if (rulerGuide.type === 'line') {
+      const { x1, y1, x2, y2 } = rulerGuide.line;
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len2 = dx * dx + dy * dy;
+      if (len2 < 1) return value;
+      const t = ((value.x - x1) * dx + (value.y - y1) * dy) / len2;
+      return { x: x1 + dx * t, y: y1 + dy * t };
+    }
+    const { cx, cy, r } = rulerGuide.circle;
+    const vx = value.x - cx;
+    const vy = value.y - cy;
+    const len = Math.hypot(vx, vy);
+    if (len < 0.0001 || r <= 0) return value;
+    return { x: cx + (vx / len) * r, y: cy + (vy / len) * r };
+  }
+  function guideShouldSnapTool() {
+    return guideSnapsStrokes() && (tool === 'brush' || tool === 'eraser'
+      || (tool === 'shape' && shapeType === 'line'));
+  }
+  function hitTestRulerGuide(value) {
+    if (!rulerGuide.active || !rulerGuide.visible || rulerGuide.locked) return null;
+    const threshold = 15;
+    if (rulerGuide.type === 'line') {
+      const { x1, y1, x2, y2 } = rulerGuide.line;
+      if (Math.hypot(value.x - x1, value.y - y1) <= threshold) return 'p1';
+      if (Math.hypot(value.x - x2, value.y - y2) <= threshold) return 'p2';
+      // El cuerpo de la línea no captura arrastres: solo el agarre central,
+      // para que empezar un trazo sobre la regla la siga (snap) en vez de
+      // moverla.
+      if (Math.hypot(value.x - (x1 + x2) / 2, value.y - (y1 + y2) / 2) <= threshold + 3) return 'move';
+      return null;
+    }
+    const { cx, cy, r } = rulerGuide.circle;
+    const distance = Math.hypot(value.x - cx, value.y - cy);
+    if (r > 40 && distance <= 14) return 'center';
+    // Solo el tirador del borde (no toda la circunferencia) captura el
+    // arrastre: así un trazo que empieza sobre el círculo se dibuja (y se
+    // ajusta) en lugar de mover la regla.
+    if (Math.hypot(value.x - (cx + r), value.y - cy) <= 16) return 'edge';
+    return null;
+  }
+  function updateRulerGuideDrag(value) {
+    if (!guideDrag) return;
+    const dx = value.x - guideDrag.startX;
+    const dy = value.y - guideDrag.startY;
+    if (guideDrag.mode === 'move') {
+      if (rulerGuide.type === 'line') {
+        rulerGuide.line = {
+          x1: guideDrag.line.x1 + dx, y1: guideDrag.line.y1 + dy,
+          x2: guideDrag.line.x2 + dx, y2: guideDrag.line.y2 + dy,
+        };
+      } else {
+        rulerGuide.circle = {
+          cx: guideDrag.circle.cx + dx, cy: guideDrag.circle.cy + dy, r: guideDrag.circle.r,
+        };
+      }
+    } else if (guideDrag.mode === 'p1') {
+      rulerGuide.line.x1 = value.x;
+      rulerGuide.line.y1 = value.y;
+    } else if (guideDrag.mode === 'p2') {
+      rulerGuide.line.x2 = value.x;
+      rulerGuide.line.y2 = value.y;
+    } else if (guideDrag.mode === 'center') {
+      rulerGuide.circle.cx = value.x;
+      rulerGuide.circle.cy = value.y;
+    } else if (guideDrag.mode === 'edge') {
+      rulerGuide.circle.r = Math.max(24, Math.hypot(value.x - rulerGuide.circle.cx, value.y - rulerGuide.circle.cy));
+    }
+    drawRulerGuide();
+  }
+  function syncRulerGuideUI() {
+    const toggle = $('#rulerToggle');
+    if (toggle) {
+      toggle.classList.toggle('active', rulerGuide.active);
+      toggle.setAttribute('aria-pressed', String(rulerGuide.active));
+    }
+    const bar = $('#rulerBar');
+    if (bar) bar.hidden = !rulerGuide.active;
+    const typeBtn = $('#rulerTypeBtn');
+    if (typeBtn) typeBtn.textContent = rulerGuide.type === 'line' ? '╱ Línea' : '○ Círculo';
+    const lockBtn = $('#rulerLockBtn');
+    if (lockBtn) {
+      lockBtn.setAttribute('aria-pressed', String(rulerGuide.locked));
+      lockBtn.textContent = rulerGuide.locked ? 'Bloqueada' : 'Bloquear';
+    }
+    const visibleBtn = $('#rulerVisibleBtn');
+    if (visibleBtn) {
+      visibleBtn.setAttribute('aria-pressed', String(!rulerGuide.visible));
+      visibleBtn.textContent = rulerGuide.visible ? 'Ocultar' : 'Mostrar';
+    }
+  }
+  function defaultRulerGuide(type) {
+    if (type === 'circle') {
+      rulerGuide.circle = { cx: W / 2, cy: H / 2, r: Math.max(40, Math.min(W, H) * 0.3) };
+    } else {
+      rulerGuide.line = { x1: W * 0.12, y1: H / 2, x2: W * 0.88, y2: H / 2 };
+    }
+  }
+  function setRulerGuideActive(active) {
+    rulerGuide.active = active;
+    if (active) defaultRulerGuide(rulerGuide.type);
+    guideDrag = null;
+    drawRulerGuide();
+    syncRulerGuideUI();
+    notify(active
+      ? (rulerGuide.type === 'line' ? 'Regla activa · el trazo se ajusta a la línea' : 'Regla circular activa · el trazo se ajusta al círculo')
+      : 'Regla desactivada');
+  }
+  function toggleRulerGuide() {
+    setRulerGuideActive(!rulerGuide.active);
   }
 
   function cloneSingleCanvas(source) {
@@ -3925,7 +4128,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     undoStackBeforeStroke = undoStack.slice();
     redoStackBeforeStroke = redoStack.slice();
     pushHistory();
-    startPoint = point(event);
+    startPoint = guideShouldSnapTool() ? snapPointToGuide(point(event)) : point(event);
     previousPoint = startPoint;
     if (tool === 'brush') {
       const strokeCtx = strokeBuffer.getContext('2d');
@@ -3989,6 +4192,23 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       applyCameraView();
       return;
     }
+    // La regla guía captura el arrastre antes que el pincel: moverla, girarla
+    // o redimensionarla nunca debe pintar sobre el fotograma.
+    if (!navigationMode && insideCanvas) {
+      const guideHit = hitTestRulerGuide(location);
+      if (guideHit) {
+        gestureMode = 'guide';
+        guideDrag = {
+          mode: guideHit,
+          startX: location.x,
+          startY: location.y,
+          line: { ...rulerGuide.line },
+          circle: { ...rulerGuide.circle },
+        };
+        showGestureHud(rulerGuide.locked ? 'REGLA · bloqueada' : 'REGLA · agarre central para mover · extremos para girar o cambiar tamaño');
+        return;
+      }
+    }
     if (tool === 'moveFrame') {
       beginFrameTransform(event);
       return;
@@ -4029,19 +4249,24 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       updateFrameTransform(event);
       return;
     }
+    if (gestureMode === 'guide' && guideDrag && activePointers.has(event.pointerId)) {
+      updateRulerGuideDrag(point(event));
+      return;
+    }
     if (!drawing || drawPointerId !== event.pointerId) return;
     const rawLocation = point(event);
     if (tool === 'brush' || tool === 'eraser') {
       const factor = tool === 'brush' ? smoothing * 0.82 : 0;
-      const location = {
+      let location = {
         x: previousPoint.x + (rawLocation.x - previousPoint.x) * (1 - factor),
         y: previousPoint.y + (rawLocation.y - previousPoint.y) * (1 - factor),
       };
+      if (guideShouldSnapTool()) location = snapPointToGuide(location);
       drawSegment(previousPoint, location);
       if (tool === 'brush') flushStrokePreview();
       previousPoint = location;
     } else {
-      renderShape(rawLocation);
+      renderShape(guideShouldSnapTool() ? snapPointToGuide(rawLocation) : rawLocation);
     }
   });
   function endDraw(event) {
@@ -4049,11 +4274,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     drawing = false;
     drawPointerId = null;
     if (tool === 'shape') {
-      renderShape(point(event));
+      renderShape(guideShouldSnapTool() ? snapPointToGuide(point(event)) : point(event));
       ctx.drawImage(preview, 0, 0);
       pctx.clearRect(0, 0, W, H);
     } else {
-      const last = point(event);
+      let last = point(event);
+      if (guideShouldSnapTool()) last = snapPointToGuide(last);
       if (Math.hypot(last.x - previousPoint.x, last.y - previousPoint.y) > 0.5) drawSegment(previousPoint, last);
       if (tool === 'brush') flushStrokePreview();
     }
@@ -4074,6 +4300,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       else finishFrameTransform(event);
       activePointers.delete(event.pointerId);
       if (activePointers.size === 0) gestureMode = 'none';
+      return;
+    }
+    if (gestureMode === 'guide') {
+      gestureMode = 'none';
+      guideDrag = null;
+      activePointers.delete(event.pointerId);
+      if (activePointers.size === 0) $('#gestureHud').classList.remove('visible');
       return;
     }
     activePointers.delete(event.pointerId);
@@ -5215,6 +5448,28 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const enabled = $('#canvasGrid').classList.toggle('visible');
     event.currentTarget.classList.toggle('active', enabled);
   });
+  $('#rulerToggle').addEventListener('click', toggleRulerGuide);
+  $('#rulerTypeBtn').addEventListener('click', () => {
+    rulerGuide.type = rulerGuide.type === 'line' ? 'circle' : 'line';
+    defaultRulerGuide(rulerGuide.type);
+    drawRulerGuide();
+    syncRulerGuideUI();
+    notify(rulerGuide.type === 'line' ? 'Regla recta · el trazo se ajusta a la línea' : 'Regla circular · el trazo se ajusta al círculo');
+  });
+  $('#rulerLockBtn').addEventListener('click', () => {
+    rulerGuide.locked = !rulerGuide.locked;
+    guideDrag = null;
+    drawRulerGuide();
+    syncRulerGuideUI();
+    notify(rulerGuide.locked ? 'Regla bloqueada · el trazo sigue ajustándose' : 'Regla desbloqueada');
+  });
+  $('#rulerVisibleBtn').addEventListener('click', () => {
+    rulerGuide.visible = !rulerGuide.visible;
+    drawRulerGuide();
+    syncRulerGuideUI();
+    notify(rulerGuide.visible ? 'Regla visible · el trazo se ajusta a la guía' : 'Regla oculta · el trazo ya no se ajusta');
+  });
+  $('#rulerClearBtn').addEventListener('click', () => setRulerGuideActive(false));
   function applyCameraCrop(frameNumber) {
     const stage = $('#canvasStage');
     const cameraClip = activeCameraAt(frameNumber);
@@ -6607,6 +6862,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (key === 'o') { setShapeType('ellipse'); setTool('shape'); }
     if (key === 'm') setTool('moveFrame');
     if (key === 'v') setNavigationMode(!navigationMode);
+    if (key === 'g') toggleRulerGuide();
   });
   document.addEventListener('keyup', (event) => {
     if (event.code === 'Space') spaceDown = false;
