@@ -65,6 +65,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let activeStretchBarFrame = null;
   let inlineStretchHistoryKey = '';
   let stretchGripDragState = null;
+  let lastGripDragEnd = 0;
   let lastFrameTap = { index: -1, time: 0 };
   let lastClipTap = { id: '', time: 0 };
   let editingClipSettingsId = '';
@@ -318,6 +319,15 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     playhead.style.left = mode === 'clips'
       ? `${pad + safeCursor * unit}px`
       : `${pad + safeCursor * unit + unit / 2}px`;
+  }
+  // Cursor del cabezal en el editor de fotogramas: tiempo real (suma de
+  // exposiciones) y nunca el índice crudo; si no, al estirar un fotograma el
+  // cabezal se desalineaba de la regla y de la celda seleccionada.
+  function framesPlayheadCursor() {
+    if (isPlaying) return framePlaybackCursor;
+    const clip = activeClip();
+    const layer = timelineMode === 'frames' && isEditableClip(clip) ? activeSublayer(clip) : null;
+    return layer ? sublayerFrameStartTime(clip, layer, current) : current;
   }
   function normalizeFps(value, fallback = 12) {
     const numeric = Number(value);
@@ -1568,7 +1578,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       $('#durationLabel').textContent = formatTimelineSeconds(length);
       $('#frameStatus').textContent = `${formatTimelineSeconds(globalPlaybackFrame)} / ${formatTimelineSeconds(length)} · ${clips.length} clips`;
     }
-    const cursor = timelineMode === 'clips' ? globalPlaybackFrame : (isPlaying ? framePlaybackCursor : current);
+    const cursor = timelineMode === 'clips' ? globalPlaybackFrame : framesPlayheadCursor();
     setPlayheadPosition(cursor, timelineMode);
     if (timelineMode === 'clips') updateTimelineTimeInput(cursor);
     syncClipHeader();
@@ -1920,7 +1930,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     saveActiveClipFrames();
     resetFrameEditorContext();
     const layers = getClipSublayers(clip);
-    const count = Math.max(1, Math.min(240, Number(clip.duration) || frames.length || 1));
+    // La capa nueva copia el número de fotogramas de dibujo de la capa activa
+    // (no la duración en tiempo, que crece al estirar exposiciones).
+    const count = Math.max(1, Math.min(240, frames.length || Number(clip.duration) || 1));
     const blank = frameData(blankFrame());
     const layer = makeSublayer(`Capa ${layers.length + 1}`, Array.from({ length: count }, () => blank), undefined, clip.type);
     layers.push(layer);
@@ -2649,6 +2661,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       cell.addEventListener('click', (event) => {
         if (event.target.closest('.frame-stretch-grip')) return;
         if (frameHoldTriggered) { frameHoldTriggered = false; return; }
+        if (lastGripDragEnd && Date.now() - lastGripDragEnd < 450) { lastGripDragEnd = 0; return; }
         const now = Date.now();
         const isDouble = lastFrameTap.index === index && (now - lastFrameTap.time) < 380;
         lastFrameTap = { index, time: now };
@@ -2675,9 +2688,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#frameCountMetric').textContent = String(frames.length).padStart(2, '0');
     const clipDurationFrames = timelineMode === 'frames' ? Math.max(clipTimelineDuration(clip), Number(clip?.duration) || 0) : timelineLength();
     $('#durationLabel').textContent = formatTimelineSeconds(clipDurationFrames);
-    const cursor = timelineMode === 'frames' && editableLayer
-      ? (isPlaying ? framePlaybackCursor : sublayerFrameStartTime(clip, editableLayer, current))
-      : timelineMode === 'clips' ? globalPlaybackFrame : current;
+    const cursor = timelineMode === 'clips' ? globalPlaybackFrame : framesPlayheadCursor();
     setPlayheadPosition(cursor, timelineMode);
     if (timelineMode === 'clips') updateTimelineTimeInput(cursor);
     $('#playBtn').classList.toggle('playing', isPlaying);
@@ -4934,6 +4945,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   window.addEventListener('pointerup', (event) => {
     if (stretchGripDragState && stretchGripDragState.pointerId === event.pointerId) {
       stretchGripDragState = null;
+      // Al soltar el tirador el navegador puede emitir un clic sobre la celda
+      // que quedó debajo del puntero: se ignora para no cambiar la selección
+      // ni cerrar la barra de estirar sin una pulsación deliberada.
+      lastGripDragEnd = Date.now();
       syncFrameData();
       persist();
       return;
