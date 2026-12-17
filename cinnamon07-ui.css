@@ -206,3 +206,36 @@
   .bones-bar .bones-hint { display: none; }
   #alphaLockBtn { min-height: 32px; }
 }
+
+/* 7. Táctil y paneles horizontales. */
+/* El lienzo debe consumir el gesto para dibujar sin desplazar la página. */
+#artCanvas,
+.canvas-stage,
+#stageWrap {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Objetivos táctiles generosos en dispositivos con puntero grueso. */
+@media (pointer: coarse) {
+  .tool { min-width: 46px; min-height: 46px; }
+  .ruler-bar button,
+  .bones-bar button,
+  .brush-quickbar button { min-height: 40px; }
+  .modal-close { min-width: 42px; min-height: 42px; }
+  .text-modal-actions .button,
+  .clip-settings-actions .button,
+  .create-project-actions .button { min-height: 44px; }
+  .frame-exposure-pill { font-size: 10px; }
+}
+
+/* En pantallas bajas (móvil apaisado) las barras horizontales compactas
+   para que herramientas, regla y huesos quepan sin solaparse. */
+@media (max-height: 560px) and (orientation: landscape) {
+  .ruler-bar { top: 6px; padding: 4px 6px; }
+  .ruler-bar button,
+  .bones-bar button { min-height: 32px; font-size: 10px; }
+  .brush-quickbar { padding: 4px 8px; }
+  .bones-bar { bottom: 6px; }
+}

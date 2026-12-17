@@ -17,11 +17,20 @@ La biblioteca de proyectos tiene una nueva capa visual y una cabecera React en `
 
 La cabecera usa Lucide y Framer Motion y respeta la preferencia de movimiento reducido. Tailwind está configurado sin preflight para no alterar los estilos existentes. Ejecuta `npm run typecheck` para comprobar TypeScript.
 
-## 0.7.0-beta.1 · avance en desarrollo
+## 0.7.0-beta.2 · avance en desarrollo
 
-Esta versión es **beta incompleta**, no una versión estable. Añade una pipeta que toma el color de la capa activa (un píxel transparente no cambia el color), círculos y polígonos regulares de seis lados al menú de formas, y mayor separación entre filas en la galería. La pipeta se usa dentro del editor de fotogramas; no muestrea la composición completa. El círculo y el polígono se trazan desde el centro hacia fuera.
+Esta versión es **beta**, no una versión estable: la validación en dispositivo físico y el APK siguen pendientes. Incluye hasta ahora:
 
-Siguen pendientes Alpha Lock, texto y fuentes importadas, nuevos motores de pincel (incluidos acuarela, carboncillo y pixel art), difuminado/mezcla y Bones. La migración del editor y sus diálogos a React también sigue pendiente. No deben considerarse validados hasta implementar y probar estas funciones, especialmente en Android físico. Se conserva el formato y la clave de almacenamiento existentes.
+- **Regla guía estilo ibisPaint**: recta o círculo que se coloca, mueve, bloquea y oculta (tecla `G`); el trazo de pincel, borrador, difuminado y formas se ajusta de verdad a la guía, que solo se ve en el lienzo y nunca se exporta.
+- **Selección estable tras alargar exposiciones**: el cabezal vuelve al fotograma correcto tras estirar, seleccionar, copiar, pegar y deshacer (arreglos con pruebas de regresión).
+- **Alpha Lock real** en la capa activa: el trazo y las formas respetan la transparencia previa, el relleno no entra en píxeles transparentes y el borrador queda bloqueado con aviso.
+- **Pinceles diferenciados**: lápiz, tinta, acuarela, carboncillo, marcador y pixel art con motores propios, además de los existentes (los beta siguen tras el interruptor de funciones beta).
+- **Difuminar** (tecla `S`): arrastra y mezcla los píxeles bajo el trazo; la opacidad controla la fuerza.
+- **Texto editable** (tecla `T`): objetos de texto por fotograma que siguen siendo editables tras pintar, con importación de fuentes TTF/OTF/WOFF.
+- **Huesos (beta)**: cadena jerárquica por clip; adjunta la capa activa, arrastra un hueso para rotarlo y la pose se registra como fotograma clave.
+- **Pipeta**, formas (línea, rectángulo, óvalo, círculo, polígono de 6 lados), galería con separación entre filas y mejoras táctiles (objetivos grandes y `touch-action` en el lienzo).
+
+La migración gradual del editor y sus diálogos a React/TypeScript/Tailwind sigue pendiente. No debe declararse 0.7 Stable hasta compilar el APK, probar en dispositivo físico y cerrar esa migración. Se conservan el formato de proyecto y la clave de almacenamiento existentes; los proyectos antiguos se cargan sin cambios.
 
 ## Probar en Android
 
