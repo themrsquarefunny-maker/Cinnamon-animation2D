@@ -145,54 +145,183 @@
 .preset-mark.ink-mark { color: #9aa4ff; }
 .preset-mark.marker-mark { color: #f2b84b; }
 
-/* 5. Huesos (beta). */
-.bones-bar {
-  position: absolute;
-  bottom: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 8;
+/* 5. Modo Huesos: selector en la barra superior + bolita flotante con
+   panel compacto (Jerarquía · Capas · Herramientas · Mover). */
+.mode-switch {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid #34353e;
+  border-radius: 9px;
+  background: #1c1d23;
+}
+.mode-switch-btn {
+  border: 0;
+  background: transparent;
+  color: #9a9ba5;
+  font: 600 11px var(--sans);
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mode-switch-btn:hover { color: #e6e5ea; background: #26272e; }
+.mode-switch-btn.active {
+  background: #3a2826;
+  color: #f4a58d;
+  box-shadow: inset 0 0 0 1px #e9896e;
+}
+.bones-fab {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 9;
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #4a3b35;
+  border-radius: 50%;
+  background: rgba(30, 26, 25, 0.96);
+  color: #f4a58d;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+.bones-fab[hidden] { display: none; }
+.bones-fab:hover { background: #3a2826; }
+.bones-fab[aria-expanded="true"] {
+  border-color: #e9896e;
+  background: #3a2826;
+}
+.bones-panel {
+  position: absolute;
+  right: 14px;
+  bottom: 70px;
+  z-index: 9;
+  width: min(300px, calc(100% - 28px));
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
   border: 1px solid #3b3d47;
-  border-radius: 999px;
-  background: rgba(21, 22, 27, 0.94);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  border-radius: 14px;
+  background: rgba(23, 24, 29, 0.97);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+  scrollbar-width: thin;
+  scrollbar-color: #3b3c45 transparent;
 }
-.bones-bar[hidden] { display: none; }
-.bones-bar .bones-beta-chip {
-  padding: 3px 7px;
-  border-radius: 999px;
-  background: #392822;
-  color: #f29a7e;
-  font: 700 9px var(--mono);
-  letter-spacing: 0.8px;
+.bones-panel[hidden] { display: none; }
+.bones-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
 }
-.bones-bar button {
+.bones-panel-head strong { font: 700 13px var(--sans); color: #f0eff2; }
+.bones-panel-head .modal-close { font-size: 20px; line-height: 16px; padding: 2px 6px; }
+.bones-section { padding: 9px 0 10px; border-top: 1px solid #2c2d34; }
+.bones-section h3 {
+  margin: 0 0 7px;
+  font: 600 10px var(--mono);
+  letter-spacing: 1px;
+  color: #a4a4ae;
+  text-transform: uppercase;
+}
+.bones-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.bones-btn {
   min-height: 30px;
-  padding: 0 11px;
+  padding: 0 10px;
   border: 1px solid #34363f;
-  border-radius: 999px;
+  border-radius: 8px;
   background: #22232a;
   color: #cfced4;
   font: 600 11px var(--sans);
   cursor: pointer;
   white-space: nowrap;
 }
-.bones-bar button:hover { background: #2c2d36; color: #fff; }
-.bones-bar button[aria-pressed="true"] {
+.bones-btn:hover { background: #2c2d36; color: #fff; }
+.bones-btn.active,
+.bones-btn[aria-pressed="true"] {
   border-color: #e9896e;
   background: #3a2826;
   color: #f4a58d;
 }
-.bones-bar .bones-hint {
-  color: #8f8e99;
-  font: 10px var(--sans);
-  padding: 0 6px;
+.bones-btn.danger:hover { border-color: #b4544a; color: #ff9f92; }
+.bones-note { margin: 7px 0 0; color: #8f8e99; font-size: 10px; line-height: 1.45; }
+.bones-empty { margin: 4px 0; color: #75767f; font-size: 10px; }
+.bones-tree { display: flex; flex-direction: column; gap: 3px; max-height: 168px; overflow-y: auto; }
+.bones-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: #1d1e24;
+  padding-right: 4px;
+}
+.bones-tree-row.selected { border-color: #e9896e; background: #302722; }
+.bones-tree-label {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: #d6d5da;
+  font: 600 11px var(--sans);
+  text-align: left;
+  padding: 7px 4px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
+.bones-tree-actions { display: flex; gap: 2px; }
+.bones-tree-actions button {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #9a9ba5;
+  font-size: 13px;
+  cursor: pointer;
+}
+.bones-tree-actions button:hover { background: #2c2d36; color: #fff; }
+.bones-layers { display: flex; flex-direction: column; gap: 4px; max-height: 140px; overflow-y: auto; }
+.bones-layer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 9px;
+  border: 1px solid #34363f;
+  border-radius: 8px;
+  background: #1d1e24;
+  color: #cfced4;
+  font: 600 11px var(--sans);
+  cursor: pointer;
+}
+.bones-layer-row:hover { background: #26272e; }
+.bones-layer-row.bound { border-color: #4d6b57; }
+.bones-layer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bones-layer-bind { color: #8f8e99; font: 10px var(--mono); white-space: nowrap; }
+.bones-layer-row.bound .bones-layer-bind { color: #8fd6a9; }
+.bones-move-pad {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+.bones-move-pad button {
+  min-height: 34px;
+  border: 1px solid #34363f;
+  border-radius: 8px;
+  background: #22232a;
+  color: #cfced4;
+  font-size: 15px;
+  cursor: pointer;
+}
+.bones-move-pad button:hover { background: #2c2d36; color: #fff; }
 
 /* 6. Galería de proyectos: separación entre filas y tarjetas equilibrada. */
 .project-list {
@@ -202,8 +331,14 @@
 @media (max-width: 760px), (orientation: portrait) {
   .ruler-bar { top: 8px; gap: 4px; padding: 5px 6px; }
   .ruler-bar button { min-height: 34px; padding: 0 9px; font-size: 10px; }
-  .bones-bar { bottom: 8px; gap: 4px; padding: 5px 6px; flex-wrap: wrap; justify-content: center; max-width: calc(100vw - 16px); }
-  .bones-bar .bones-hint { display: none; }
+  .bones-panel {
+    right: 8px;
+    bottom: 66px;
+    width: min(300px, calc(100% - 16px));
+    max-height: min(62vh, 460px);
+    padding: 10px;
+  }
+  .bones-fab { right: 10px; bottom: 10px; width: 44px; height: 44px; }
   #alphaLockBtn { min-height: 32px; }
 }
 
@@ -221,8 +356,10 @@
 @media (pointer: coarse) {
   .tool { min-width: 46px; min-height: 46px; }
   .ruler-bar button,
-  .bones-bar button,
+  .bones-btn,
+  .bones-move-pad button,
   .brush-quickbar button { min-height: 40px; }
+  .bones-tree-actions button { width: 32px; height: 32px; }
   .modal-close { min-width: 42px; min-height: 42px; }
   .text-modal-actions .button,
   .clip-settings-actions .button,
@@ -235,9 +372,10 @@
 @media (max-height: 560px) and (orientation: landscape) {
   .ruler-bar { top: 6px; padding: 4px 6px; }
   .ruler-bar button,
-  .bones-bar button { min-height: 32px; font-size: 10px; }
+  .bones-btn { min-height: 32px; font-size: 10px; }
   .brush-quickbar { padding: 4px 8px; }
-  .bones-bar { bottom: 6px; }
+  .bones-panel { bottom: 62px; max-height: min(74vh, 430px); }
+  .bones-fab { bottom: 8px; right: 10px; width: 42px; height: 42px; }
 }
 
 /* 8. Galería de proyectos: el modal es columna y la lista desplaza su

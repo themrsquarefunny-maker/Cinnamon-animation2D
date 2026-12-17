@@ -670,26 +670,47 @@ check('regresión: eliminar el texto limpia el proyecto',
   'el texto o la base quedaron huérfanos');
 
 // ---------------------------------------------------------------------------
-// 8) Huesos (beta): cadena jerárquica, capa adjunta y pose en keyframes
+// 8) Modo Huesos: selector de modos, bolita + panel, jerarquía, capas y mover
 // ---------------------------------------------------------------------------
-check('regresión: la barra de huesos existe y está marcada como BETA',
-  !$('#bonesBar').hidden && $('#bonesBar .bones-beta-chip').textContent === 'BETA');
-click($('#bonesToggle'));
+check('regresión: el selector de modos ofrece Normal y Huesos',
+  $('#modeNormalBtn')?.getAttribute('aria-pressed') === 'true'
+  && $('#modeBonesBtn')?.getAttribute('aria-pressed') === 'false');
+check('regresión: la bolita de huesos está oculta en modo Normal', $('#bonesFab').hidden === true);
+click($('#modeBonesBtn'));
 await sleep(80);
-check('regresión: el modo huesos se activa', $('#bonesToggle').getAttribute('aria-pressed') === 'true');
-click($('#addBoneBtn'));
+check('regresión: el modo Huesos se activa desde la barra superior',
+  $('#modeBonesBtn').getAttribute('aria-pressed') === 'true'
+  && $('#modeNormalBtn').getAttribute('aria-pressed') === 'false');
+check('regresión: la bolita aparece solo en modo Huesos', $('#bonesFab').hidden === false);
+check('regresión: la UI de huesos ya no muestra etiqueta Beta',
+  !$('#bonesFabPanel').querySelector('.bones-beta-chip') && !/beta/i.test($('#bonesFabPanel').textContent));
+click($('#bonesFab'));
 await sleep(80);
-click($('#addBoneBtn'));
+check('regresión: la bolita abre el panel con sus cuatro secciones',
+  !$('#bonesFabPanel').hidden && !!$('#bonesTree') && !!$('#bonesLayersList')
+  && !!$('#boneMoveToolBtn') && !!$('.bones-move-pad'));
+click($('#boneAddRootBtn'));
+await sleep(80);
+click($('#boneAddBtn'));
 await sleep(450);
 let bonesStorage = window.localStorage.getItem('lig-projects-v1') || '';
-check('regresión: la cadena de huesos se crea y persiste',
+check('regresión: la cadena de huesos se crea y persiste desde el panel',
   bonesStorage.includes('"bones":[') && (bonesStorage.match(/"length":110/g) || []).length >= 2,
   `${(bonesStorage.match(/"length":110/g) || []).length} huesos`);
-click($('#attachBoneBtn'));
+check('regresión: el árbol de jerarquía pinta las dos filas',
+  $$('#bonesTree .bones-tree-row').length === 2,
+  `${$$('#bonesTree .bones-tree-row').length} filas`);
+{
+  const layerRow = $('#bonesLayersList .bones-layer-row');
+  check('regresión: la lista de capas muestra la capa del clip', !!layerRow,
+    layerRow ? layerRow.textContent : 'sin filas de capa');
+  if (layerRow) click(layerRow);
+}
 await sleep(450);
 bonesStorage = window.localStorage.getItem('lig-projects-v1') || '';
-check('regresión: la capa se adjunta al hueso seleccionado',
-  bonesStorage.includes('"bind":{"boneId"'), 'sin bind en la capa');
+check('regresión: tocar la capa la adjunta al hueso seleccionado',
+  bonesStorage.includes('"bind":{"boneId"'),
+  bonesStorage.includes('"bind":{"boneId"') ? 'bind guardado' : 'sin bind en la capa');
 {
   // Arrastrar el hueso raíz (640,360)→(640,250) desde (640,300) hasta
   // (740,360) rota +90°: la capa adjunta debe recibir la pose como keyframe.
@@ -706,13 +727,79 @@ check('regresión: la capa se adjunta al hueso seleccionado',
     bonesStorage.includes('"rotation":90'),
     `dibujo down=${drawsAfterDown - drawsBefore} toast=${$('#toast').textContent}`);
 }
-click($('#detachBoneBtn'));
+{
+  // Trasladar con la herramienta Mover: el hueso raíz nace en x=640 y un
+  // empujón a la derecha debe guardarlo en x=648 (las capas siguen al hueso).
+  const rootLabel = $('#bonesTree .bones-tree-row .bones-tree-label');
+  if (rootLabel) click(rootLabel);
+  await sleep(60);
+  click($('#boneMoveToolBtn'));
+  await sleep(60);
+  check('regresión: la herramienta Mover se activa',
+    $('#boneMoveToolBtn').getAttribute('aria-pressed') === 'true');
+  click($('#bonesFabPanel [data-nudge="right"]'));
+  await sleep(450);
+  bonesStorage = window.localStorage.getItem('lig-projects-v1') || '';
+  check('regresión: el empujón traslada el hueso y se persiste',
+    bonesStorage.includes('"x":648'), `x guardada en ${bonesStorage.match(/"x":\d+/g)?.slice(0, 3).join(',')}`);
+  click($('#boneMoveToolBtn'));
+  await sleep(60);
+}
+{
+  // Reubicar el hijo bajo una segunda raíz con el botón ⤴ de la jerarquía.
+  click($('#boneAddRootBtn'));
+  await sleep(80);
+  const rows = $$('#bonesTree .bones-tree-row');
+  check('regresión: cada fila del árbol ofrece reparentizar',
+    rows.length === 3 && rows.every((row) => row.querySelector('[data-bone-action="reparent"]')),
+    `${rows.length} filas`);
+  if (rows.length === 3) {
+    click(rows[1].querySelector('.bones-tree-label'));
+    await sleep(60);
+    // La selección reconstruye el árbol: se consultan las filas frescas.
+    // El hijo sigue seleccionado; antes del reparent el orden es raíz1, hijo,
+    // raíz2, así que ⤴ en la fila de la raíz2 lo cuelga de ella.
+    const freshRows = $$('#bonesTree .bones-tree-row');
+    check('regresión: el árbol fresco conserva las tres filas', freshRows.length === 3,
+      `${freshRows.length} filas`);
+    click(freshRows[2].querySelector('[data-bone-action="reparent"]'));
+  }
+  await sleep(450);
+  bonesStorage = window.localStorage.getItem('lig-projects-v1') || '';
+  check('regresión: reparentizar mantiene la jerarquía válida',
+    (bonesStorage.match(/"parent":"[^"]+"/g) || []).length >= 1
+    && bonesStorage.includes('"parent":""'),
+    (bonesStorage.match(/"parent":"[^"]*"/g) || []).join(' | '));
+}
+{
+  const layerRow = $('#bonesLayersList .bones-layer-row');
+  if (layerRow) click(layerRow);
+}
 await sleep(450);
 bonesStorage = window.localStorage.getItem('lig-projects-v1') || '';
-check('regresión: soltar la capa quita la unión', !bonesStorage.includes('"bind":{"boneId"'));
-click($('#bonesToggle'));
+check('regresión: volver a tocar la capa la suelta', !bonesStorage.includes('"bind":{"boneId"'),
+  !bonesStorage.includes('"bind":{"boneId"') ? 'bind retirado' : 'el bind sigue ahí');
+{
+  // Eliminar la raíz que contiene al hijo arrastra todo su subárbol.
+  const rows = $$('#bonesTree .bones-tree-row');
+  // Tras el reparent el orden es: raíz1, raíz2 (con el hijo), hijo.
+  if (rows.length >= 2) click(rows[1].querySelector('.bones-tree-label'));
+  await sleep(60);
+  click($('#boneDeleteBtn'));
+  await sleep(450);
+  bonesStorage = window.localStorage.getItem('lig-projects-v1') || '';
+  check('regresión: eliminar una raíz borra su subárbol completo',
+    (bonesStorage.match(/"length":110/g) || []).length === 1
+    && (bonesStorage.match(/"parent":"[^"]+"/g) || []).length === 0,
+    `${(bonesStorage.match(/"length":110/g) || []).length} huesos, ${(bonesStorage.match(/"parent":"[^"]+"/g) || []).length} con padre`);
+}
+click($('#bonesPanelClose'));
+await sleep(60);
+check('regresión: el panel se cierra desde su botón', $('#bonesFabPanel').hidden === true);
+click($('#modeNormalBtn'));
 await sleep(80);
-check('regresión: desactivar el modo huesos', $('#bonesToggle').getAttribute('aria-pressed') === 'false');
+check('regresión: volver a modo Normal oculta la bolita',
+  $('#modeNormalBtn').getAttribute('aria-pressed') === 'true' && $('#bonesFab').hidden === true);
 
 check('sin errores de ejecución en consola', errors.length === 0, errors.slice(0, 3).join(' | '));
 

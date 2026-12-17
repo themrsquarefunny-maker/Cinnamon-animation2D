@@ -80,6 +80,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let bonesMode = false;
   let activeBoneId = '';
   let boneDrag = null;
+  let boneMoveMode = false;
   let lastFrameTap = { index: -1, time: 0 };
   let lastClipTap = { id: '', time: 0 };
   let editingClipSettingsId = '';
@@ -4578,7 +4579,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   function boneRoot(bone, bones = clipBones()) {
     const parent = boneParent(bone, bones);
     if (!parent) return { x: Number(bone.x) || 0, y: Number(bone.y) || 0 };
-    return boneTip(parent, bones);
+    const tip = boneTip(parent, bones);
+    // ox/oy es el desfase respecto a la punta del padre: al girar o mover el
+    // padre la raíz sigue derivándose de su punta (jerarquía respetada).
+    return { x: tip.x + (Number(bone.ox) || 0), y: tip.y + (Number(bone.oy) || 0) };
   }
   function boneTip(bone, bones = clipBones()) {
     const root = boneRoot(bone, bones);
@@ -4692,32 +4696,66 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     });
     guideContext.restore();
   }
-  function syncBonesUI() {
-    const toggle = $('#bonesToggle');
-    if (toggle) toggle.setAttribute('aria-pressed', String(bonesMode));
-    const hint = $('#bonesHint');
-    const selected = activeBone();
-    if (hint) hint.textContent = bonesMode
-      ? (selected ? `${selected.name} · arrastra para rotar` : 'Toca un hueso para seleccionarlo')
-      : 'Arrastra un hueso para rotarlo · la pose se guarda en el fotograma';
+  function syncWorkModeUI() {
+    const normalBtn = $('#modeNormalBtn');
+    const bonesBtn = $('#modeBonesBtn');
+    if (normalBtn) {
+      normalBtn.classList.toggle('active', !bonesMode);
+      normalBtn.setAttribute('aria-pressed', String(!bonesMode));
+    }
+    if (bonesBtn) {
+      bonesBtn.classList.toggle('active', bonesMode);
+      bonesBtn.setAttribute('aria-pressed', String(bonesMode));
+    }
+    const fab = $('#bonesFab');
+    const panel = $('#bonesFabPanel');
+    if (fab) {
+      fab.hidden = !bonesMode;
+      fab.setAttribute('aria-expanded', String(bonesMode && !!panel && !panel.hidden));
+    }
   }
-  $('#bonesToggle').addEventListener('click', () => {
-    if (!editableBonesClip()) return notify('Abre un clip de animación en modo Fotogramas');
-    bonesMode = !bonesMode;
+  function setWorkMode(mode) {
+    const wantBones = mode === 'bones';
+    if (wantBones && !editableBonesClip()) {
+      notify('Abre un clip de animación en modo Fotogramas para usar Huesos');
+      return false;
+    }
+    if (bonesMode === wantBones) {
+      syncWorkModeUI();
+      return true;
+    }
+    bonesMode = wantBones;
     if (!bonesMode) {
       boneDrag = null;
+      boneMoveMode = false;
       if (gestureMode === 'bone') gestureMode = 'none';
+      const panel = $('#bonesFabPanel');
+      if (panel) panel.hidden = true;
     }
+    syncWorkModeUI();
     syncBonesUI();
     drawMain();
-    notify(bonesMode ? 'Modo huesos activo (beta)' : 'Modo huesos desactivado');
-  });
-  $('#addBoneBtn').addEventListener('click', () => {
+    notify(wantBones ? 'Modo Huesos activo' : 'Modo Normal activo');
+    return true;
+  }
+  function toggleBonesPanel(force) {
+    const panel = $('#bonesFabPanel');
+    if (!panel || !bonesMode) return;
+    panel.hidden = typeof force === 'boolean' ? !force : !panel.hidden;
+    if (!panel.hidden) renderBonesPanel();
+    syncWorkModeUI();
+  }
+  function addBoneAt(parent) {
     const clip = editableBonesClip();
-    if (!clip) return notify('Abre un clip de animación en modo Fotogramas');
+    if (!clip) {
+      notify('Abre un clip de animación en modo Fotogramas');
+      return null;
+    }
     const bones = clipBones();
-    if (bones.length >= 64) return notify('Máximo de huesos alcanzado');
-    const parent = activeBone();
+    if (bones.length >= 64) {
+      notify('Máximo de huesos alcanzado');
+      return null;
+    }
     const root = parent ? boneTip(parent, bones) : { x: W / 2, y: H / 2 };
     pushHistory();
     const bone = {
@@ -4731,37 +4769,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     };
     bones.push(bone);
     activeBoneId = bone.id;
-    if (!bonesMode) bonesMode = true;
     syncBonesUI();
     drawMain();
     persist();
     notify(`${bone.name} añadido${parent ? ` a ${parent.name}` : ''}`);
-  });
-  $('#attachBoneBtn').addEventListener('click', () => {
-    const bone = activeBone();
-    if (!bone) return notify('Selecciona un hueso primero (usa Modo huesos)');
-    const layer = editableTimelineLayer();
-    if (!layer) return notify('Abre un clip de animación o referencia');
-    pushHistory();
-    layer.bind = { boneId: bone.id };
-    drawMain();
-    syncFrameData();
-    persist();
-    notify(`Capa “${layer.name}” adjuntada a ${bone.name}`);
-  });
-  $('#detachBoneBtn').addEventListener('click', () => {
-    const layer = editableTimelineLayer();
-    if (!layer) return notify('Abre un clip de animación o referencia');
-    if (!layer.bind) return notify('La capa no tiene hueso adjunto');
-    pushHistory();
-    delete layer.bind;
-    syncFrameData();
-    persist();
-    notify(`Capa “${layer.name}” suelta`);
-  });
-  $('#deleteBoneBtn').addEventListener('click', () => {
-    const bone = activeBone();
-    if (!bone) return notify('Selecciona un hueso primero');
+    return bone;
+  }
+  function deleteBoneSubtree(bone) {
     const clip = editableBonesClip();
     if (!clip) return notify('Abre un clip de animación en modo Fotogramas');
     const doomed = new Set(boneSubtree(bone).map((item) => item.id));
@@ -4770,12 +4784,250 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     getClipSublayers(clip).forEach((layer) => {
       if (layer.bind && doomed.has(layer.bind.boneId)) delete layer.bind;
     });
-    activeBoneId = '';
+    if (doomed.has(activeBoneId)) activeBoneId = '';
     syncBonesUI();
     drawMain();
     syncFrameData();
     persist();
-    notify('Hueso borrado');
+    notify('Hueso eliminado con sus hijos');
+  }
+  function reparentBone(child, newParent) {
+    if (!child) return notify('Selecciona primero el hueso que quieres reubicar');
+    if (!newParent) return notify('Elige el nuevo padre en la jerarquía');
+    if (child.id === newParent.id) return notify('Un hueso no puede ser su propio padre');
+    const bones = clipBones();
+    if (boneSubtree(child, bones).some((item) => item.id === newParent.id)) {
+      return notify('Ese padre está dentro del subárbol: crearía un ciclo');
+    }
+    const world = boneRoot(child, bones);
+    pushHistory();
+    child.parent = newParent.id;
+    const parentTip = boneTip(newParent, bones);
+    // Conserva la posición visual: el desfase pasa a medirse desde la nueva punta.
+    child.ox = world.x - parentTip.x;
+    child.oy = world.y - parentTip.y;
+    syncBonesUI();
+    drawMain();
+    persist();
+    notify(`${child.name} ahora cuelga de ${newParent.name}`);
+  }
+  function makeBoneRoot(bone) {
+    if (!bone) return notify('Selecciona un hueso primero');
+    const world = boneRoot(bone);
+    pushHistory();
+    bone.parent = '';
+    bone.x = world.x;
+    bone.y = world.y;
+    delete bone.ox;
+    delete bone.oy;
+    syncBonesUI();
+    drawMain();
+    persist();
+    notify(`${bone.name} es ahora una raíz`);
+  }
+  function applyBoneTranslation(bone, dx, dy) {
+    if (!bone || (!dx && !dy)) return;
+    const bones = clipBones();
+    const parent = boneParent(bone, bones);
+    if (parent) {
+      bone.ox = Math.max(-4000, Math.min(4000, (Number(bone.ox) || 0) + dx));
+      bone.oy = Math.max(-4000, Math.min(4000, (Number(bone.oy) || 0) + dy));
+    } else {
+      bone.x = Math.max(-2000, Math.min(4000, (Number(bone.x) || 0) + dx));
+      bone.y = Math.max(-2000, Math.min(4000, (Number(bone.y) || 0) + dy));
+    }
+    // Las capas del subárbol comparten el mismo desplazamiento: la traslación
+    // se propaga de forma uniforme por toda la jerarquía.
+    const subtreeIds = new Set(boneSubtree(bone, bones).map((item) => item.id));
+    const clip = editableBonesClip();
+    if (!clip) return;
+    getClipSublayers(clip).forEach((layer) => {
+      if (!layer.bind?.boneId || !subtreeIds.has(layer.bind.boneId)) return;
+      const value = normalizedTransform(transformAtFrame(layer, current));
+      const next = normalizedTransform({
+        ...value,
+        x: value.x + dx,
+        y: value.y + dy,
+      });
+      if (!Array.isArray(layer.keyframes)) layer.keyframes = [];
+      const existing = layer.keyframes.find((keyframe) => keyframe.frame === current);
+      if (existing) Object.assign(existing, next);
+      else layer.keyframes.push({ frame: current, ...next });
+      layer.keyframes.sort((a, b) => a.frame - b.frame);
+    });
+  }
+  function toggleLayerBoneBinding(layer) {
+    const bone = activeBone();
+    if (!bone) return notify('Selecciona un hueso primero en la jerarquía');
+    const clip = editableBonesClip();
+    if (!clip) return notify('Abre un clip de animación en modo Fotogramas');
+    pushHistory();
+    if (layer.bind?.boneId === bone.id) {
+      delete layer.bind;
+      notify(`Capa “${layer.name}” suelta de ${bone.name}`);
+    } else {
+      layer.bind = { boneId: bone.id };
+      notify(`Capa “${layer.name}” adjuntada a ${bone.name}`);
+    }
+    drawMain();
+    syncFrameData();
+    persist();
+    renderBonesPanel();
+  }
+  function renderBonesPanel() {
+    const tree = $('#bonesTree');
+    if (tree) {
+      tree.innerHTML = '';
+      const bones = clipBones();
+      const buildRow = (bone, depth) => {
+        const row = document.createElement('div');
+        row.className = 'bones-tree-row';
+        if (bone.id === activeBoneId) row.classList.add('selected');
+        row.dataset.boneId = bone.id;
+        const label = document.createElement('button');
+        label.type = 'button';
+        label.className = 'bones-tree-label';
+        label.style.paddingLeft = `${6 + depth * 14}px`;
+        label.textContent = bone.name;
+        label.title = 'Seleccionar hueso';
+        row.appendChild(label);
+        const actions = document.createElement('span');
+        actions.className = 'bones-tree-actions';
+        ['child:Añadir hijo:＋', 'reparent:Poner el seleccionado bajo este:⤴', 'delete:Eliminar con sus hijos:✕'].forEach((spec) => {
+          const [action, title, glyph] = spec.split(':');
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.dataset.boneAction = action;
+          button.title = title;
+          button.textContent = glyph;
+          actions.appendChild(button);
+        });
+        row.appendChild(actions);
+        tree.appendChild(row);
+      };
+      if (!bones.length) {
+        const empty = document.createElement('p');
+        empty.className = 'bones-empty';
+        empty.textContent = 'Sin huesos todavía: usa “＋ Raíz” o “＋ Añadir”.';
+        tree.appendChild(empty);
+      } else {
+        const rendered = new Set();
+        const renderLevel = (parentId, depth) => {
+          bones.filter((item) => (item.parent || '') === parentId).forEach((bone) => {
+            if (rendered.has(bone.id)) return;
+            rendered.add(bone.id);
+            buildRow(bone, depth);
+            renderLevel(bone.id, depth + 1);
+          });
+        };
+        renderLevel('', 0);
+        // Hueos con padre inexistente: se muestran en vez de perderlos.
+        bones.forEach((bone) => {
+          if (rendered.has(bone.id)) return;
+          rendered.add(bone.id);
+          buildRow(bone, 0);
+        });
+      }
+    }
+    const layersList = $('#bonesLayersList');
+    if (layersList) {
+      layersList.innerHTML = '';
+      const clip = editableBonesClip();
+      const layers = clip ? getClipSublayers(clip) : [];
+      if (!layers.length) {
+        const empty = document.createElement('p');
+        empty.className = 'bones-empty';
+        empty.textContent = 'Sin capas en este clip.';
+        layersList.appendChild(empty);
+      } else {
+        const bones = clipBones();
+        layers.forEach((layer) => {
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'bones-layer-row';
+          const bound = layer.bind?.boneId ? bones.find((item) => item.id === layer.bind.boneId) : null;
+          row.classList.toggle('bound', !!bound);
+          const name = document.createElement('span');
+          name.className = 'bones-layer-name';
+          name.textContent = layer.name;
+          const bind = document.createElement('span');
+          bind.className = 'bones-layer-bind';
+          bind.textContent = bound ? `↔ ${bound.name}` : 'sin hueso';
+          row.append(name, bind);
+          row.addEventListener('click', () => toggleLayerBoneBinding(layer));
+          layersList.appendChild(row);
+        });
+      }
+    }
+    const moveBtn = $('#boneMoveToolBtn');
+    if (moveBtn) {
+      moveBtn.classList.toggle('active', boneMoveMode);
+      moveBtn.setAttribute('aria-pressed', String(boneMoveMode));
+    }
+    const note = $('#bonesHierarchyNote');
+    if (note) {
+      const selected = activeBone();
+      note.textContent = selected
+        ? `${selected.name} seleccionado · arrastra en el lienzo para ${boneMoveMode ? 'trasladarlo' : 'girarlo'}`
+        : 'Toca un hueso para seleccionarlo; reordena con los botones de cada fila.';
+    }
+  }
+  function syncBonesUI() {
+    syncWorkModeUI();
+    renderBonesPanel();
+  }
+  $('#modeNormalBtn').addEventListener('click', () => setWorkMode('normal'));
+  $('#modeBonesBtn').addEventListener('click', () => setWorkMode('bones'));
+  $('#bonesFab').addEventListener('click', () => toggleBonesPanel());
+  $('#bonesPanelClose').addEventListener('click', () => toggleBonesPanel(false));
+  $('#boneAddRootBtn').addEventListener('click', () => addBoneAt(null));
+  $('#boneAddChildBtn').addEventListener('click', () => {
+    const parent = activeBone();
+    if (!parent) return notify('Selecciona un hueso padre primero');
+    addBoneAt(parent);
+  });
+  $('#boneAddBtn').addEventListener('click', () => addBoneAt(activeBone()));
+  $('#boneDeleteBtn').addEventListener('click', () => {
+    const bone = activeBone();
+    if (!bone) return notify('Selecciona un hueso primero');
+    deleteBoneSubtree(bone);
+  });
+  $('#boneMoveToolBtn').addEventListener('click', () => {
+    boneMoveMode = !boneMoveMode;
+    renderBonesPanel();
+    notify(boneMoveMode ? 'Arrastrar un hueso ahora lo traslada' : 'Arrastrar un hueso ahora lo gira');
+  });
+  $('#bonesTree').addEventListener('click', (event) => {
+    const row = event.target.closest('.bones-tree-row');
+    if (!row) return;
+    const bone = clipBones().find((item) => item.id === row.dataset.boneId);
+    if (!bone) return;
+    const actionBtn = event.target.closest('[data-bone-action]');
+    if (actionBtn) {
+      const action = actionBtn.dataset.boneAction;
+      if (action === 'child') addBoneAt(bone);
+      else if (action === 'reparent') reparentBone(activeBone(), bone);
+      else if (action === 'delete') deleteBoneSubtree(bone);
+      return;
+    }
+    activeBoneId = bone.id;
+    syncBonesUI();
+    drawMain();
+  });
+  $('#bonesFabPanel').addEventListener('click', (event) => {
+    const nudge = event.target.closest('[data-nudge]');
+    if (!nudge) return;
+    const bone = activeBone();
+    if (!bone) return notify('Selecciona un hueso primero');
+    const step = 8;
+    const deltas = { up: [0, -step], down: [0, step], left: [-step, 0], right: [step, 0] };
+    const [dx, dy] = deltas[nudge.dataset.nudge] || [0, 0];
+    pushHistory();
+    applyBoneTranslation(bone, dx, dy);
+    drawMain();
+    syncFrameData();
+    persist();
+    notify(`${bone.name} movido`);
   });
 
   // ---- Herramienta Texto + importación de fuentes TTF/OTF ----------------
@@ -4963,7 +5215,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         gestureMode = 'bone';
         boneDrag = {
           boneId: bone.id,
+          mode: boneMoveMode ? 'move' : 'rotate',
           lastAngle: bonePointerAngle(bone, location),
+          lastX: location.x,
+          lastY: location.y,
           history: false,
         };
         syncBonesUI();
@@ -5073,6 +5328,22 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         gestureMode = 'none';
         return;
       }
+      if (boneDrag.mode === 'move') {
+        const now = point(event);
+        const dx = now.x - (boneDrag.lastX ?? now.x);
+        const dy = now.y - (boneDrag.lastY ?? now.y);
+        boneDrag.lastX = now.x;
+        boneDrag.lastY = now.y;
+        if (dx || dy) {
+          if (!boneDrag.history) {
+            pushHistory();
+            boneDrag.history = true;
+          }
+          applyBoneTranslation(bone, dx, dy);
+          drawMain();
+        }
+        return;
+      }
       const angle = bonePointerAngle(bone, point(event));
       const delta = angle - boneDrag.lastAngle;
       boneDrag.lastAngle = angle;
@@ -5151,13 +5422,14 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const wasPinching = gestureMode === 'pinch';
     if (gestureMode === 'bone') {
       const posed = !!boneDrag?.history;
+      const moved = boneDrag?.mode === 'move';
       boneDrag = null;
       gestureMode = 'none';
       activePointers.delete(event.pointerId);
       if (posed) {
         syncFrameData();
         persist();
-        notify('Pose registrada en el fotograma');
+        notify(moved ? 'Posición registrada en el fotograma' : 'Pose registrada en el fotograma');
       }
       return;
     }
@@ -7699,13 +7971,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (!$('#imagePlacementModal').hidden) closeImagePlacement(false);
       $('#shapeMenu').hidden = true;
       $('#exportMenu').hidden = true;
-      if (bonesMode) {
-        bonesMode = false;
-        boneDrag = null;
-        if (gestureMode === 'bone') gestureMode = 'none';
-        syncBonesUI();
-        drawMain();
-      }
+      if (bonesMode) setWorkMode('normal');
       setFrameActionsMenu(false);
       if (activeStretchBarFrame !== null) {
         activeStretchBarFrame = null;
@@ -7938,6 +8204,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
           parent: typeof bone.parent === 'string' && boneIds.has(bone.parent) ? bone.parent : '',
           x: Math.max(-2000, Math.min(4000, Number(bone.x) || 0)),
           y: Math.max(-2000, Math.min(4000, Number(bone.y) || 0)),
+          ox: Math.max(-4000, Math.min(4000, Number(bone.ox) || 0)),
+          oy: Math.max(-4000, Math.min(4000, Number(bone.oy) || 0)),
           angle: Math.max(-360, Math.min(360, Number(bone.angle) || 0)),
           length: Math.max(10, Math.min(600, Number(bone.length) || 110)),
         }));
