@@ -97,6 +97,31 @@ const check = (label, cond, extra = '') => { console.log(`${cond ? 'PASS' : 'FAI
 window.eval(bundle);
 await sleep(600);
 
+// Estructura de layout (CSS): guardas para las correcciones de la galería,
+// los ajustes y el editor — si la regla desaparece, el test falla.
+{
+  const cinnamonCss = readFileSync('cinnamon07-ui.css', 'utf8');
+  const stylesCss = readFileSync('styles.css', 'utf8');
+  check('regresión: la galería es columna con la lista desplazable por CSS',
+    /#projectsModal\s*{[^}]*display:\s*flex/.test(cinnamonCss)
+    && /\.projects-modal > \.project-list\s*{[^}]*overflow-y:\s*auto/.test(cinnamonCss)
+    && /\.project-list\s*{[^}]*grid-auto-rows:\s*min-content/.test(cinnamonCss),
+    'faltan reglas de la galería');
+  check('regresión: el panel de Configuración es deslizable en cualquier pantalla',
+    /\.project-settings-modal\s*{[^}]*max-height:\s*calc\(100dvh - 40px\)[^}]*overflow-y:\s*auto/.test(cinnamonCss),
+    'falta scroll en ajustes');
+  check('regresión: el editor encaja en el viewport sin espacio vacío',
+    /body{[^}]*overflow:hidden}/.test(stylesCss)
+    && !/body{overflow:auto}/.test(stylesCss)
+    && !/minmax\(520px/.test(stylesCss)
+    && !/min-height:520px/.test(stylesCss),
+    'quedan reglas que desbordan el editor');
+  check('regresión: la barra superior y el rail de herramientas son deslizables',
+    /\.topbar\s*{[^}]*overflow-x:\s*auto/.test(cinnamonCss)
+    && /\.tool-rail\s*{[^}]*overflow-y:\s*auto/.test(cinnamonCss),
+    'faltan reglas de desplazamiento de barras');
+}
+
 // Abrir el proyecto de demostración y entrar al editor de fotogramas.
 click($$('.project-card-main')[0]);
 await sleep(700);
@@ -626,6 +651,23 @@ const canvasTap = async (pointerId, x, y) => {
 click($('[data-tool="text"]'));
 await sleep(60);
 check('regresión: la herramienta Texto se activa', $('#currentToolName').textContent === 'Texto');
+await canvasTap(118, 360, 240);
+check('regresión: texto desde una capa normal muestra el aviso explicativo',
+  $('#textModal').hidden && /capa de texto/i.test($('#toast').textContent),
+  $('#toast').textContent);
+click($('#sublayersBtn'));
+await sleep(100);
+check('regresión: el panel de capas ofrece crear una capa de texto', !!$('#addTextLayerBtn'));
+click($('#addTextLayerBtn'));
+await sleep(150);
+{
+  const selectedCard = $('#sublayersList .sublayer-card.selected');
+  check('regresión: la capa de texto se crea, se marca como texto y queda activa',
+    Boolean(selectedCard) && selectedCard.textContent.includes('Texto') && selectedCard.textContent.includes('texto'),
+    selectedCard ? selectedCard.textContent.slice(0, 80) : 'sin capa seleccionada');
+}
+click($('#closeSublayers'));
+await sleep(80);
 await canvasTap(120, 400, 300);
 check('regresión: tocar el lienzo con Texto abre el editor', !$('#textModal').hidden);
 $('#textInput').value = 'Hola Cinnamon';
@@ -800,6 +842,165 @@ click($('#modeNormalBtn'));
 await sleep(80);
 check('regresión: volver a modo Normal oculta la bolita',
   $('#modeNormalBtn').getAttribute('aria-pressed') === 'true' && $('#bonesFab').hidden === true);
+
+// ---------------------------------------------------------------------------
+// 9) Modo Libre de la capa de texto: claves fraccionarias, interpolación,
+//    reproducción y persistencia por capa
+// ---------------------------------------------------------------------------
+click($('#sublayersBtn'));
+await sleep(100);
+{
+  const selectedCard = $('#sublayersList .sublayer-card.selected');
+  const modeSwitch = selectedCard?.querySelector('.sublayer-mode-switch');
+  check('regresión: la capa de texto ofrece Frame by Frame y Modo Libre',
+    Boolean(modeSwitch) && modeSwitch.textContent.includes('Frame by Frame') && modeSwitch.textContent.includes('Modo Libre'),
+    modeSwitch ? 'selector presente' : 'sin selector');
+  const normalCard = [...window.document.querySelectorAll('.sublayer-card')]
+    .find((card) => !card.classList.contains('selected'));
+  check('regresión: una capa normal no ofrece el selector de modos',
+    Boolean(normalCard) && !normalCard.querySelector('.sublayer-mode-switch'),
+    normalCard ? 'la capa normal no debería tener selector' : 'sin segunda capa');
+  if (modeSwitch) click(modeSwitch.querySelector('[data-layer-mode="free"]'));
+}
+await sleep(450);
+let freeStorage = window.localStorage.getItem('lig-projects-v1') || '';
+check('regresión: el Modo Libre se guarda en la capa de texto',
+  freeStorage.includes('"animationMode":"free"'), 'sin animationMode en storage');
+{
+  // Duplicar la capa de texto conserva el tipo y el modo; tras borrar la
+  // copia se vuelve a seleccionar la original para continuar con el flujo.
+  const textCard = [...window.document.querySelectorAll('.sublayer-card')]
+    .find((card) => card.classList.contains('selected'));
+  const dupBtn = textCard?.querySelector('[data-sublayer-action="duplicate"]');
+  if (dupBtn) click(dupBtn);
+  await sleep(250);
+  const copyCard = [...window.document.querySelectorAll('.sublayer-card')]
+    .find((card) => card.textContent.includes('copia'));
+  check('regresión: duplicar una capa de texto conserva tipo y modo Libre',
+    Boolean(copyCard) && Boolean(copyCard.querySelector('.sublayer-mode-switch'))
+    && copyCard.querySelector('[data-layer-mode="free"]')?.classList.contains('active'),
+    copyCard ? 'copia con selector en Libre' : 'sin copia');
+  if (copyCard) click(copyCard.querySelector('[data-sublayer-action="delete"]'));
+  await sleep(250);
+  const originalCard = [...window.document.querySelectorAll('.sublayer-card')]
+    .find((card) => card.textContent.includes('Texto 1') && !card.textContent.includes('copia'));
+  if (originalCard) click(originalCard.querySelector('[data-sublayer-action="select"]'));
+  await sleep(350);
+}
+click($('#closeSublayers'));
+await sleep(80);
+check('regresión: en Modo Libre la línea cambia a pista continua sin celdas',
+  $('#framesViewport').querySelectorAll('.frame-cell').length === 0
+  && Boolean($('#framesViewport').querySelector('.free-track')));
+check('regresión: la barra de propiedades del Modo Libre aparece', !$('#freeKeyframeBar').hidden);
+check('regresión: sin clave seleccionada los campos están inactivos',
+  $('#freeKfX').disabled === true && $('#freeKfDelete').disabled === true);
+click($('#freeKfAdd'));
+await sleep(450);
+freeStorage = window.localStorage.getItem('lig-projects-v1') || '';
+check('regresión: la clave fraccionaria se agrega en el cursor',
+  /"frame":0[,}]/.test(freeStorage), 'sin clave en 0');
+{
+  // Doble clic en la pista a clientX=305 → t = (305 - 10) / 59 = 5.00f
+  const track = $('#framesViewport .free-track');
+  const opts = { bubbles: true, pointerId: 140, pointerType: 'mouse', clientX: 305, clientY: 0 };
+  track.dispatchEvent(new window.PointerEvent('pointerdown', opts));
+  track.dispatchEvent(new window.PointerEvent('pointerup', opts));
+  track.dispatchEvent(new window.PointerEvent('pointerdown', opts));
+  track.dispatchEvent(new window.PointerEvent('pointerup', opts));
+  track.dispatchEvent(new window.MouseEvent('dblclick', opts));
+  await sleep(450);
+  freeStorage = window.localStorage.getItem('lig-projects-v1') || '';
+  check('regresión: la clave en tiempo libre se crea en la posición exacta',
+    freeStorage.includes('"frame":5'), (freeStorage.match(/"frame":[\d.]+/g) || []).join(' | '));
+}
+{
+  // Seleccionar la clave de 5f y editar X: los campos quedan activos.
+  const diamond = [...window.document.querySelectorAll('.free-diamond')]
+    .find((item) => item.dataset.kfFrame === '5');
+  check('regresión: la pista pinta un rombo por clave', Boolean(diamond));
+  if (diamond) {
+    const dOpts = { bubbles: true, pointerId: 142, pointerType: 'mouse', clientX: 305, clientY: 0 };
+    diamond.dispatchEvent(new window.PointerEvent('pointerdown', dOpts));
+    diamond.dispatchEvent(new window.PointerEvent('pointerup', dOpts));
+  }
+  await sleep(80);
+  check('regresión: al seleccionar una clave se activan los campos',
+    $('#freeKfX').disabled === false && $('#freeKfDelete').disabled === false);
+  $('#freeKfX').value = '200';
+  $('#freeKfX').dispatchEvent(new window.Event('input', { bubbles: true }));
+  $('#freeKfX').dispatchEvent(new window.Event('change', { bubbles: true }));
+  $('#freeKfEase').value = 'easeInOut';
+  $('#freeKfEase').dispatchEvent(new window.Event('change', { bubbles: true }));
+  await sleep(450);
+  freeStorage = window.localStorage.getItem('lig-projects-v1') || '';
+  check('regresión: editar la clave guarda la posición y el suavizado',
+    freeStorage.includes('"x":200') && freeStorage.includes('"ease":"easeInOut"'),
+    `${freeStorage.includes('"x":200') ? 'x ok' : 'sin x'} · ${freeStorage.includes('"ease":"easeInOut"') ? 'ease ok' : 'sin ease'}`);
+}
+{
+  // Interpolación: el cursor en 0f y en 5f deben producir transforms distintos.
+  const track = $('#framesViewport .free-track');
+  const opts = (clientX) => ({ bubbles: true, pointerId: 141, pointerType: 'mouse', clientX, clientY: 0 });
+  track.dispatchEvent(new window.PointerEvent('pointerdown', opts(11)));
+  track.dispatchEvent(new window.PointerEvent('pointerup', opts(11)));
+  await sleep(120);
+  const transformStart = $('#artCanvas').style.transform;
+  track.dispatchEvent(new window.PointerEvent('pointerdown', opts(305)));
+  track.dispatchEvent(new window.PointerEvent('pointerup', opts(305)));
+  await sleep(120);
+  const transformEnd = $('#artCanvas').style.transform;
+  check('regresión: el cursor en posiciones distintas interpola la transformación',
+    Boolean(transformStart) && Boolean(transformEnd) && transformStart !== transformEnd
+    && transformStart.includes('0.6') && transformEnd.includes('200'),
+    `start="${transformStart}" end="${transformEnd}"`);
+  check('regresión: el estado del tiempo refleja el Modo Libre',
+    /Modo Libre/.test($('#frameStatus').textContent) && /\d+\.\d+s/.test($('#frameStatus').textContent),
+    $('#frameStatus').textContent);
+}
+{
+  // Reproducción: el cabezal avanza en tiempo continuo sobre la pista libre.
+  click($('#playBtn'));
+  await sleep(420);
+  const statusDuringPlayback = $('#frameStatus').textContent;
+  click($('#playBtn'));
+  await sleep(120);
+  const playbackTime = statusDuringPlayback.match(/(\d+\.\d+)s/);
+  check('regresión: reproducir en Modo Libre mueve el tiempo continuo',
+    /Modo Libre/.test(statusDuringPlayback) && Boolean(playbackTime) && Number(playbackTime[1]) > 0,
+    statusDuringPlayback);
+}
+{
+  // Quitar la clave de 5f desde la propia barra.
+  const diamond = [...window.document.querySelectorAll('.free-diamond')]
+    .find((item) => item.dataset.kfFrame === '5');
+  if (diamond) {
+    const dOpts = { bubbles: true, pointerId: 143, pointerType: 'mouse', clientX: 305, clientY: 0 };
+    diamond.dispatchEvent(new window.PointerEvent('pointerdown', dOpts));
+    diamond.dispatchEvent(new window.PointerEvent('pointerup', dOpts));
+  }
+  await sleep(80);
+  click($('#freeKfDelete'));
+  await sleep(450);
+  freeStorage = window.localStorage.getItem('lig-projects-v1') || '';
+  check('regresión: la barra elimina la clave seleccionada',
+    !freeStorage.includes('"frame":5'), (freeStorage.match(/"frame":[\d.]+/g) || []).join(' | '));
+}
+{
+  // Volver a Frame by Frame: la pista recupera las celdas y el modo queda en la capa.
+  click($('#sublayersBtn'));
+  await sleep(100);
+  const modeSwitch = $('#sublayersList .sublayer-card.selected .sublayer-mode-switch');
+  if (modeSwitch) click(modeSwitch.querySelector('[data-layer-mode="frames"]'));
+  await sleep(450);
+  freeStorage = window.localStorage.getItem('lig-projects-v1') || '';
+  click($('#closeSublayers'));
+  await sleep(80);
+  check('regresión: volver a Frame by Frame restaura las celdas',
+    !freeStorage.includes('"animationMode":"free"')
+    && $('#framesViewport').querySelectorAll('.frame-cell').length > 0
+    && $('#freeKeyframeBar').hidden === true);
+}
 
 check('sin errores de ejecución en consola', errors.length === 0, errors.slice(0, 3).join(' | '));
 

@@ -323,6 +323,116 @@
 }
 .bones-move-pad button:hover { background: #2c2d36; color: #fff; }
 
+/* 12. Capas de texto: badge y selector de modo por capa. */
+.sublayer-mode-switch {
+  display: flex;
+  gap: 4px;
+  grid-column: 1 / -1;
+}
+.sublayer-mode-switch button {
+  flex: 1;
+  min-height: 30px;
+  border: 1px solid #34363f;
+  border-radius: 7px;
+  background: #1d1e24;
+  color: #9a9ba5;
+  font: 600 10px var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sublayer-mode-switch button:hover { background: #26272e; color: #e6e5ea; }
+.sublayer-mode-switch button.active {
+  border-color: #e9896e;
+  background: #3a2826;
+  color: #f4a58d;
+}
+.sublayers-toolbar-actions { display: flex; gap: 8px; align-items: center; }
+
+/* 13. Modo Libre: pista continua con claves fraccionarias y barra de
+   propiedades (X, Y, escala, rotación, opacidad y suavizado). */
+#timeline.free-mode #addFrameBtn,
+#timeline.free-mode #duplicateFrameBtn,
+#timeline.free-mode #deleteFrameBtn,
+#timeline.free-mode #stretchFrameBtn,
+#timeline.free-mode #frameActionsBtn {
+  display: none;
+}
+.frames-row.free-row {
+  display: block;
+  position: relative;
+  padding-top: 9px;
+}
+.free-track {
+  position: relative;
+  height: 46px;
+  min-width: 100%;
+}
+.free-track-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 3px;
+  transform: translateY(-50%);
+  background: linear-gradient(90deg, #3a3b44, #4a4b56);
+  border-radius: 2px;
+}
+.free-diamond {
+  position: absolute;
+  top: 50%;
+  width: 15px;
+  height: 15px;
+  margin: -7.5px 0 0 -7.5px;
+  padding: 0;
+  transform: rotate(45deg);
+  border: 2px solid #f2a58f;
+  border-radius: 3px;
+  background: #3a2826;
+  cursor: grab;
+}
+.free-diamond:hover { background: #553830; }
+.free-diamond.selected {
+  background: #f2a58f;
+  box-shadow: 0 0 0 3px rgba(242, 165, 143, 0.25);
+}
+.free-keyframe-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px 12px;
+  padding: 7px 14px;
+  border-bottom: 1px solid #2a2b32;
+  background: #191a20;
+}
+.free-keyframe-bar[hidden] { display: none; }
+.free-kf-head { display: flex; align-items: center; gap: 8px; }
+.free-kf-actions { display: flex; gap: 5px; }
+.free-kf-field {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #9a9ba5;
+  font-size: 10px;
+}
+.free-kf-field input[type="range"] { width: 84px; }
+.free-kf-field select {
+  border: 1px solid #34363f;
+  border-radius: 6px;
+  background: #22232a;
+  color: #cfced4;
+  font: 10px var(--sans);
+  padding: 4px 6px;
+}
+.free-kf-field b { font: 10px var(--mono); color: #e9a18d; min-width: 38px; }
+.free-kf-field input:disabled,
+.free-kf-field select:disabled { opacity: 0.45; }
+.free-kf-status { color: #75767f; font-size: 10px; margin-left: auto; }
+@media (max-width: 760px) {
+  .free-keyframe-bar { padding: 6px 9px; gap: 6px 9px; }
+  .free-kf-field input[type="range"] { width: 64px; }
+  .free-kf-status { display: none; }
+}
+
 /* 6. Galería de proyectos: separación entre filas y tarjetas equilibrada. */
 .project-list {
   row-gap: 14px;
