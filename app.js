@@ -77,6 +77,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     circle: { cx: 0, cy: 0, r: 0 },
   };
   let guideDrag = null;
+  let bonesMode = false;
+  let activeBoneId = '';
+  let boneDrag = null;
   let lastFrameTap = { index: -1, time: 0 };
   let lastClipTap = { id: '', time: 0 };
   let editingClipSettingsId = '';
@@ -1299,6 +1302,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     drawOnion();
     drawFrameTransformOverlay();
     drawRulerGuide();
+    drawBones();
     updateBrushPreview();
   }
 
@@ -1563,6 +1567,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       keyframes: layer ? (layer.keyframes || []).map((keyframe) => ({ ...keyframe })) : null,
       texts: layer ? (layer.texts || []).map((entry) => ({ ...entry })) : null,
       frameBases: frameTextBases.map((base) => (base ? cloneSingleCanvas(base) : null)),
+      bones: isEditableClip(clip) && Array.isArray(clip?.bones) ? clip.bones.map((bone) => ({ ...bone })) : null,
+      bind: layer ? (layer.bind ? { ...layer.bind } : null) : null,
       motionKeyframes: clip?.type === 'motion' ? (clip.keyframes || []).map((keyframe) => ({ ...keyframe })) : null,
       motionTargets: clip?.type === 'motion' ? (clip.targets || []).map((target) => ({ ...target })) : null,
       clipDuration: clip?.duration,
@@ -4550,6 +4556,228 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       previousPoint = startPoint;
     }
   }
+  // ---- Huesos (beta) ------------------------------------------------------
+  // Cadena de huesos por clip: adjunta capas, rota con IK básico (FK) y
+  // registra la pose como keyframes de capa en el fotograma actual.
+  function editableBonesClip() {
+    const clip = activeClip();
+    return isEditableClip(clip) && timelineMode === 'frames' ? clip : null;
+  }
+  function clipBones() {
+    const clip = editableBonesClip();
+    if (!clip) return [];
+    if (!Array.isArray(clip.bones)) clip.bones = [];
+    return clip.bones;
+  }
+  function activeBone() {
+    return clipBones().find((bone) => bone.id === activeBoneId) || null;
+  }
+  function boneParent(bone, bones = clipBones()) {
+    return bones.find((item) => item.id === bone.parent) || null;
+  }
+  function boneRoot(bone, bones = clipBones()) {
+    const parent = boneParent(bone, bones);
+    if (!parent) return { x: Number(bone.x) || 0, y: Number(bone.y) || 0 };
+    return boneTip(parent, bones);
+  }
+  function boneTip(bone, bones = clipBones()) {
+    const root = boneRoot(bone, bones);
+    const radians = (Number(bone.angle) || 0) * Math.PI / 180;
+    const length = Number(bone.length) || 110;
+    return { x: root.x + Math.cos(radians) * length, y: root.y + Math.sin(radians) * length };
+  }
+  function boneSubtree(bone, bones = clipBones()) {
+    const ids = new Set([bone.id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      bones.forEach((item) => {
+        if (item.parent && ids.has(item.parent) && !ids.has(item.id)) {
+          ids.add(item.id);
+          grew = true;
+        }
+      });
+    }
+    return bones.filter((item) => ids.has(item.id));
+  }
+  function boneDistanceTo(location, bone, bones) {
+    const root = boneRoot(bone, bones);
+    const tip = boneTip(bone, bones);
+    const dx = tip.x - root.x;
+    const dy = tip.y - root.y;
+    const lengthSquared = dx * dx + dy * dy || 1;
+    let t = ((location.x - root.x) * dx + (location.y - root.y) * dy) / lengthSquared;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(location.x - (root.x + dx * t), location.y - (root.y + dy * t));
+  }
+  function hitTestBone(location) {
+    if (!bonesMode) return null;
+    const bones = clipBones();
+    for (let index = bones.length - 1; index >= 0; index -= 1) {
+      if (boneDistanceTo(location, bones[index], bones) <= 14) return bones[index];
+    }
+    return null;
+  }
+  function bonePointerAngle(bone, location) {
+    const root = boneRoot(bone);
+    return Math.atan2(location.y - root.y, location.x - root.x) * 180 / Math.PI;
+  }
+  function rotatePointAround(point, center, deltaDegrees) {
+    const radians = deltaDegrees * Math.PI / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    const dx = point.x - center.x;
+    const dy = point.y - center.y;
+    return { x: center.x + dx * cos - dy * sin, y: center.y + dx * sin + dy * cos };
+  }
+  function applyBoneRotation(bone, deltaDegrees) {
+    if (!Number.isFinite(deltaDegrees) || Math.abs(deltaDegrees) < 0.0001) return;
+    const bones = clipBones();
+    const subtree = boneSubtree(bone, bones);
+    const subtreeIds = new Set(subtree.map((item) => item.id));
+    subtree.forEach((item) => {
+      item.angle = Math.max(-360, Math.min(360, (Number(item.angle) || 0) + deltaDegrees));
+    });
+    const root = boneRoot(bone, bones);
+    const clip = editableBonesClip();
+    if (!clip) return;
+    getClipSublayers(clip).forEach((layer) => {
+      if (!layer.bind?.boneId || !subtreeIds.has(layer.bind.boneId)) return;
+      const value = normalizedTransform(transformAtFrame(layer, current));
+      const canvasPoint = rotatePointAround({ x: W / 2 + value.x, y: H / 2 + value.y }, root, deltaDegrees);
+      const next = normalizedTransform({
+        ...value,
+        x: canvasPoint.x - W / 2,
+        y: canvasPoint.y - H / 2,
+        rotation: (value.rotation || 0) + deltaDegrees,
+      });
+      if (!Array.isArray(layer.keyframes)) layer.keyframes = [];
+      const existing = layer.keyframes.find((keyframe) => keyframe.frame === current);
+      if (existing) Object.assign(existing, next);
+      else layer.keyframes.push({ frame: current, ...next });
+      layer.keyframes.sort((a, b) => a.frame - b.frame);
+    });
+  }
+  function drawBones() {
+    if (!bonesMode) return;
+    const bones = clipBones();
+    if (!bones.length) return;
+    const guide = $('#guideCanvas');
+    const guideContext = guide?.getContext('2d');
+    if (!guideContext) return;
+    guideContext.save();
+    guideContext.lineCap = 'round';
+    bones.forEach((bone) => {
+      const root = boneRoot(bone, bones);
+      const tip = boneTip(bone, bones);
+      const isActive = bone.id === activeBoneId;
+      guideContext.strokeStyle = isActive ? '#e9896e' : 'rgba(223, 222, 228, 0.85)';
+      guideContext.fillStyle = isActive ? '#e9896e' : '#8f8e99';
+      guideContext.lineWidth = isActive ? 4 : 3;
+      guideContext.beginPath();
+      guideContext.moveTo(root.x, root.y);
+      guideContext.lineTo(tip.x, tip.y);
+      guideContext.stroke();
+      guideContext.beginPath();
+      guideContext.arc(root.x, root.y, isActive ? 6 : 5, 0, Math.PI * 2);
+      guideContext.fill();
+      guideContext.beginPath();
+      guideContext.arc(tip.x, tip.y, isActive ? 5 : 4, 0, Math.PI * 2);
+      guideContext.fill();
+      if (isActive) {
+        guideContext.fillStyle = '#f4a58d';
+        guideContext.font = '700 11px sans-serif';
+        guideContext.fillText(bone.name, tip.x + 8, tip.y - 8);
+      }
+    });
+    guideContext.restore();
+  }
+  function syncBonesUI() {
+    const toggle = $('#bonesToggle');
+    if (toggle) toggle.setAttribute('aria-pressed', String(bonesMode));
+    const hint = $('#bonesHint');
+    const selected = activeBone();
+    if (hint) hint.textContent = bonesMode
+      ? (selected ? `${selected.name} · arrastra para rotar` : 'Toca un hueso para seleccionarlo')
+      : 'Arrastra un hueso para rotarlo · la pose se guarda en el fotograma';
+  }
+  $('#bonesToggle').addEventListener('click', () => {
+    if (!editableBonesClip()) return notify('Abre un clip de animación en modo Fotogramas');
+    bonesMode = !bonesMode;
+    if (!bonesMode) {
+      boneDrag = null;
+      if (gestureMode === 'bone') gestureMode = 'none';
+    }
+    syncBonesUI();
+    drawMain();
+    notify(bonesMode ? 'Modo huesos activo (beta)' : 'Modo huesos desactivado');
+  });
+  $('#addBoneBtn').addEventListener('click', () => {
+    const clip = editableBonesClip();
+    if (!clip) return notify('Abre un clip de animación en modo Fotogramas');
+    const bones = clipBones();
+    if (bones.length >= 64) return notify('Máximo de huesos alcanzado');
+    const parent = activeBone();
+    const root = parent ? boneTip(parent, bones) : { x: W / 2, y: H / 2 };
+    pushHistory();
+    const bone = {
+      id: createId(),
+      name: `Hueso ${bones.length + 1}`,
+      parent: parent ? parent.id : '',
+      x: root.x,
+      y: root.y,
+      angle: parent ? Number(parent.angle) || 0 : -90,
+      length: 110,
+    };
+    bones.push(bone);
+    activeBoneId = bone.id;
+    if (!bonesMode) bonesMode = true;
+    syncBonesUI();
+    drawMain();
+    persist();
+    notify(`${bone.name} añadido${parent ? ` a ${parent.name}` : ''}`);
+  });
+  $('#attachBoneBtn').addEventListener('click', () => {
+    const bone = activeBone();
+    if (!bone) return notify('Selecciona un hueso primero (usa Modo huesos)');
+    const layer = editableTimelineLayer();
+    if (!layer) return notify('Abre un clip de animación o referencia');
+    pushHistory();
+    layer.bind = { boneId: bone.id };
+    drawMain();
+    syncFrameData();
+    persist();
+    notify(`Capa “${layer.name}” adjuntada a ${bone.name}`);
+  });
+  $('#detachBoneBtn').addEventListener('click', () => {
+    const layer = editableTimelineLayer();
+    if (!layer) return notify('Abre un clip de animación o referencia');
+    if (!layer.bind) return notify('La capa no tiene hueso adjunto');
+    pushHistory();
+    delete layer.bind;
+    syncFrameData();
+    persist();
+    notify(`Capa “${layer.name}” suelta`);
+  });
+  $('#deleteBoneBtn').addEventListener('click', () => {
+    const bone = activeBone();
+    if (!bone) return notify('Selecciona un hueso primero');
+    const clip = editableBonesClip();
+    if (!clip) return notify('Abre un clip de animación en modo Fotogramas');
+    const doomed = new Set(boneSubtree(bone).map((item) => item.id));
+    pushHistory();
+    clip.bones = clipBones().filter((item) => !doomed.has(item.id));
+    getClipSublayers(clip).forEach((layer) => {
+      if (layer.bind && doomed.has(layer.bind.boneId)) delete layer.bind;
+    });
+    activeBoneId = '';
+    syncBonesUI();
+    drawMain();
+    syncFrameData();
+    persist();
+    notify('Hueso borrado');
+  });
+
   // ---- Herramienta Texto + importación de fuentes TTF/OTF ----------------
   function syncTextFontOptions() {
     const select = $('#textFontSelect');
@@ -4726,6 +4954,25 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       notify(`${editableLayer.name} está bloqueada; desbloquéala para editar`);
       return;
     }
+    if (bonesMode && insideCanvas && !navigationMode) {
+      $('#stageWrap').setPointerCapture(event.pointerId);
+      activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      const bone = hitTestBone(location);
+      if (bone) {
+        activeBoneId = bone.id;
+        gestureMode = 'bone';
+        boneDrag = {
+          boneId: bone.id,
+          lastAngle: bonePointerAngle(bone, location),
+          history: false,
+        };
+        syncBonesUI();
+        drawMain();
+        return;
+      }
+      // En modo huesos el lienzo no dibuja: evita trazos accidentales.
+      return;
+    }
     if (insideCanvas && tool === 'text' && !navigationMode && editableLayer) {
       gestureMode = 'none';
       openTextEditor(textEntryAt(location) || { x: location.x, y: location.y });
@@ -4819,6 +5066,26 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       updateRulerGuideDrag(point(event));
       return;
     }
+    if (gestureMode === 'bone' && boneDrag && activePointers.has(event.pointerId)) {
+      const bone = clipBones().find((item) => item.id === boneDrag.boneId);
+      if (!bone) {
+        boneDrag = null;
+        gestureMode = 'none';
+        return;
+      }
+      const angle = bonePointerAngle(bone, point(event));
+      const delta = angle - boneDrag.lastAngle;
+      boneDrag.lastAngle = angle;
+      if (Math.abs(delta) > 0.001) {
+        if (!boneDrag.history) {
+          pushHistory();
+          boneDrag.history = true;
+        }
+        applyBoneRotation(bone, delta);
+        drawMain();
+      }
+      return;
+    }
     if (!drawing || drawPointerId !== event.pointerId) return;
     const rawLocation = point(event);
     if (tool === 'brush' || tool === 'eraser') {
@@ -4882,6 +5149,18 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   function endPointer(event) {
     const wasPinching = gestureMode === 'pinch';
+    if (gestureMode === 'bone') {
+      const posed = !!boneDrag?.history;
+      boneDrag = null;
+      gestureMode = 'none';
+      activePointers.delete(event.pointerId);
+      if (posed) {
+        syncFrameData();
+        persist();
+        notify('Pose registrada en el fotograma');
+      }
+      return;
+    }
     if (gestureMode === 'transform' && frameTransformState?.pointerId === event.pointerId) {
       if (event.type === 'pointercancel') cancelFrameTransform();
       else finishFrameTransform(event);
@@ -7052,6 +7331,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (Array.isArray(state.frameBases)) {
         frameTextBases = state.frameBases.map((base) => (base ? base : null));
       }
+      if (Array.isArray(state.bones) && isEditableClip(clip)) clip.bones = state.bones.map((bone) => ({ ...bone }));
+      if ('bind' in state) {
+        if (state.bind) layer.bind = { ...state.bind };
+        else delete layer.bind;
+      }
+      if (activeBoneId && !(clip.bones || []).some((bone) => bone.id === activeBoneId)) activeBoneId = '';
       setSublayerFrames(clip, layer, serializeFrames());
       if (Array.isArray(state.frameDurationSeconds)) setSublayerDurationsFromSeconds(clip, layer, state.frameDurationSeconds, fps);
       else if (Array.isArray(state.frameDurations)) setSublayerDurations(clip, layer, state.frameDurations);
@@ -7407,6 +7692,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (!$('#imagePlacementModal').hidden) closeImagePlacement(false);
       $('#shapeMenu').hidden = true;
       $('#exportMenu').hidden = true;
+      if (bonesMode) {
+        bonesMode = false;
+        boneDrag = null;
+        if (gestureMode === 'bone') gestureMode = 'none';
+        syncBonesUI();
+        drawMain();
+      }
       setFrameActionsMenu(false);
       if (activeStretchBarFrame !== null) {
         activeStretchBarFrame = null;
@@ -7568,6 +7860,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
           keyframes: normalizedKeyframes(rawLayer.keyframes, Math.max(0, layerFrames.length - 1)),
           texts: normalizedTexts(rawLayer.texts, Math.max(1, layerFrames.length)),
         };
+        if (rawLayer.bind && typeof rawLayer.bind.boneId === 'string' && rawLayer.bind.boneId) {
+          normalizedLayer.bind = { boneId: rawLayer.bind.boneId };
+        }
         normalizedLayer.frameDurations = layerDurations;
         if (!isBase) {
           normalizedLayer.frames = layerFrames;
@@ -7627,6 +7922,18 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         normalizedClip.baseSublayerId = finalBaseId;
         normalizedClip.activeSublayerId = sublayers.some((layer) => layer.id === clip.activeSublayerId) ? clip.activeSublayerId : finalBaseId;
         normalizedClip.sublayers = sublayers;
+        // Esqueleto (beta): cadena de huesos con jerarquía.
+        const savedBones = Array.isArray(clip.bones) ? clip.bones.filter((bone) => bone && typeof bone === 'object') : [];
+        const boneIds = new Set(savedBones.map((bone) => (typeof bone.id === 'string' && bone.id ? bone.id : '')).filter(Boolean));
+        normalizedClip.bones = savedBones.slice(0, 64).map((bone, boneIndex) => ({
+          id: typeof bone.id === 'string' && bone.id ? bone.id : createId(),
+          name: typeof bone.name === 'string' && bone.name.trim() ? bone.name.trim().slice(0, 40) : `Hueso ${boneIndex + 1}`,
+          parent: typeof bone.parent === 'string' && boneIds.has(bone.parent) ? bone.parent : '',
+          x: Math.max(-2000, Math.min(4000, Number(bone.x) || 0)),
+          y: Math.max(-2000, Math.min(4000, Number(bone.y) || 0)),
+          angle: Math.max(-360, Math.min(360, Number(bone.angle) || 0)),
+          length: Math.max(10, Math.min(600, Number(bone.length) || 110)),
+        }));
         if (clip.type === 'reference') normalizedClip.opacity = Math.max(0.05, Math.min(1, Number(clip.opacity) || 0.26));
       }
       if (isMotion) {

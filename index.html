@@ -85,6 +85,15 @@
             <button type="button" id="rulerVisibleBtn" aria-pressed="true" title="Mostrar u ocultar la regla">Ocultar</button>
             <button type="button" id="rulerClearBtn" title="Quitar la regla (G)">Quitar</button>
           </div>
+          <div class="bones-bar" id="bonesBar">
+            <span class="bones-beta-chip">BETA</span>
+            <button type="button" id="bonesToggle" aria-pressed="false" title="Modo esqueleto: selecciona y rotar huesos">Modo huesos</button>
+            <button type="button" id="addBoneBtn" title="Añadir un hueso a la cadena">＋ Hueso</button>
+            <button type="button" id="attachBoneBtn" title="Adjuntar la capa activa al hueso seleccionado">Adjuntar capa</button>
+            <button type="button" id="detachBoneBtn" title="Soltar la capa activa del hueso">Soltar</button>
+            <button type="button" id="deleteBoneBtn" title="Borrar el hueso seleccionado con sus hijos">Borrar</button>
+            <span class="bones-hint" id="bonesHint">Arrastra un hueso para rotarlo · la pose se guarda en el fotograma</span>
+          </div>
           <div class="gesture-hud" id="gestureHud" aria-live="polite"><span class="gesture-hud-dot"></span><span id="gestureHudText">VISTA · 100% · 0°</span></div>
           <div class="gesture-hint" id="gestureHint">Dos dedos: pellizca para acercar y gira para rotar · modo mano: arrastra para mover</div>
           <div class="stage-caption"><span><span class="live-dot"></span> LIENZO</span><span>1280 × 720 px <span class="caption-separator">·</span> 16:9</span></div>

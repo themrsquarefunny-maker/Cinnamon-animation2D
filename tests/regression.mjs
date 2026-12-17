@@ -669,6 +669,51 @@ check('regresión: eliminar el texto limpia el proyecto',
   !textStorage.includes('Hola Cinnamon') && !textStorage.includes('"image":"data:image'),
   'el texto o la base quedaron huérfanos');
 
+// ---------------------------------------------------------------------------
+// 8) Huesos (beta): cadena jerárquica, capa adjunta y pose en keyframes
+// ---------------------------------------------------------------------------
+check('regresión: la barra de huesos existe y está marcada como BETA',
+  !$('#bonesBar').hidden && $('#bonesBar .bones-beta-chip').textContent === 'BETA');
+click($('#bonesToggle'));
+await sleep(80);
+check('regresión: el modo huesos se activa', $('#bonesToggle').getAttribute('aria-pressed') === 'true');
+click($('#addBoneBtn'));
+await sleep(80);
+click($('#addBoneBtn'));
+await sleep(450);
+let bonesStorage = window.localStorage.getItem('lig-projects-v1') || '';
+check('regresión: la cadena de huesos se crea y persiste',
+  bonesStorage.includes('"bones":[') && (bonesStorage.match(/"length":110/g) || []).length >= 2,
+  `${(bonesStorage.match(/"length":110/g) || []).length} huesos`);
+click($('#attachBoneBtn'));
+await sleep(450);
+bonesStorage = window.localStorage.getItem('lig-projects-v1') || '';
+check('regresión: la capa se adjunta al hueso seleccionado',
+  bonesStorage.includes('"bind":{"boneId"'), 'sin bind en la capa');
+{
+  // Arrastrar el hueso raíz (640,360)→(640,250) desde (640,300) hasta
+  // (740,360) rota +90°: la capa adjunta debe recibir la pose como keyframe.
+  const guide = $('#guideCanvas');
+  const drawsBefore = (guide.__draws || []).length;
+  const opts = { bubbles: true, pointerId: 130, pointerType: 'mouse', clientX: 640, clientY: 300 };
+  $('#stageWrap').dispatchEvent(new window.PointerEvent('pointerdown', opts));
+  const drawsAfterDown = (guide.__draws || []).length;
+  $('#stageWrap').dispatchEvent(new window.PointerEvent('pointermove', { ...opts, clientX: 740, clientY: 360 }));
+  $('#stageWrap').dispatchEvent(new window.PointerEvent('pointerup', { ...opts, clientX: 740, clientY: 360 }));
+  await sleep(450);
+  bonesStorage = window.localStorage.getItem('lig-projects-v1') || '';
+  check('regresión: rotar un hueso registra la pose en la capa (keyframe)',
+    bonesStorage.includes('"rotation":90'),
+    `dibujo down=${drawsAfterDown - drawsBefore} toast=${$('#toast').textContent}`);
+}
+click($('#detachBoneBtn'));
+await sleep(450);
+bonesStorage = window.localStorage.getItem('lig-projects-v1') || '';
+check('regresión: soltar la capa quita la unión', !bonesStorage.includes('"bind":{"boneId"'));
+click($('#bonesToggle'));
+await sleep(80);
+check('regresión: desactivar el modo huesos', $('#bonesToggle').getAttribute('aria-pressed') === 'false');
+
 check('sin errores de ejecución en consola', errors.length === 0, errors.slice(0, 3).join(' | '));
 
 console.log(problems.length ? `\nPROBLEMAS: ${problems.join(' | ')}` : '\nTODO OK');
