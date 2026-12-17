@@ -1,6 +1,6 @@
 # Cinnamon-animation2D — Estudio de animación 2D
 
-Prototipo de una aplicación de animación 2D cuadro a cuadro, inspirado en la sencillez de herramientas como ToonSquid. La interfaz se adapta a pantallas pequeñas y puede probarse como web o instalarse en Android. Está construido con HTML, CSS, JavaScript, Vite y Capacitor.
+Prototipo de una aplicación de animación 2D cuadro a cuadro, inspirado en la sencillez de herramientas como ToonSquid. La interfaz se adapta a pantallas pequeñas y puede probarse como web o instalarse en Android. El motor existente utiliza JavaScript, Vite y Capacitor; la interfaz está empezando una migración gradual a React, TypeScript y Tailwind CSS.
 
 ## Probar en el navegador
 
@@ -9,7 +9,13 @@ npm ci
 npm run dev
 ```
 
-Abre la dirección que indique Vite. También puedes ejecutar un servidor estático sobre los archivos del proyecto.
+Abre la dirección que indique Vite. Para servir la versión compilada, utiliza `npm run build` y `npm run preview`.
+
+## Estado del rediseño
+
+La biblioteca de proyectos tiene una nueva capa visual y una cabecera React en `src/components/StudioBrand.tsx`. El editor y sus diálogos siguen usando la interfaz y el motor anteriores, con ajustes visuales compartidos en `src/studio.css`; todavía no se han migrado todos los controles, iconos ni diálogos a React/Radix. Esta convivencia conserva la compatibilidad con los proyectos locales mientras se completa la migración.
+
+La cabecera usa Lucide y Framer Motion y respeta la preferencia de movimiento reducido. Tailwind está configurado sin preflight para no alterar los estilos existentes. Ejecuta `npm run typecheck` para comprobar TypeScript.
 
 ## Probar en Android
 
