@@ -35,7 +35,8 @@
 
     <main class="workspace">
       <aside class="tool-rail" aria-label="Herramientas">
-        <div class="tool-group">
+        <div class="tool-group" role="group" aria-label="Herramientas de dibujo">
+          <span class="tool-group-label" aria-hidden="true">Crear</span>
           <button class="tool active" data-tool="brush" title="Pincel (B); mantener presionado para configurar" aria-label="Pincel. Mantén presionado para configurar"><svg viewBox="0 0 24 24"><path d="m14 6 4 4M3 21c4 0 7-2 8-6l8-8a2.12 2.12 0 0 0-3-3l-8 8c-4 1-6 4-5 9Z"/><path d="M8 16s1 1 1 2"/></svg></button>
           <button class="tool" data-tool="eraser" title="Borrador (E)" aria-label="Borrador"><svg viewBox="0 0 24 24"><path d="m7 21-4-4a2 2 0 0 1 0-3L14 3a2 2 0 0 1 3 0l4 4a2 2 0 0 1 0 3L11 21H7Z"/><path d="m5 12 7 7M12 21h9"/></svg></button>
           <div class="shape-tool-wrap"><button class="tool" data-tool="shape" id="shapeTool" title="Formas · mantén pulsado para elegir" aria-label="Herramienta de formas"><svg viewBox="0 0 24 24"><path d="M4 5h7v7H4zM14 14h7v6h-7zM14 4l6 6M4 20l7-7"/></svg></button><div class="shape-menu" id="shapeMenu" hidden><button data-shape="line">／ Línea</button><button data-shape="rectangle">□ Rectángulo</button><button data-shape="ellipse">◯ Óvalo</button></div></div>
@@ -44,7 +45,8 @@
           <button class="tool" id="importImageBtn" title="Agregar imagen" aria-label="Agregar imagen"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg></button>
         </div>
         <div class="rail-separator"></div>
-        <div class="tool-group">
+        <div class="tool-group" role="group" aria-label="Vista y recursos">
+          <span class="tool-group-label" aria-hidden="true">Vista</span>
           <button class="tool" id="handTool" title="Modo navegación: arrastra, pellizca y rota" aria-label="Activar modo navegación del lienzo"><svg viewBox="0 0 24 24"><path d="M8 11V5a2 2 0 1 1 4 0v5-7a2 2 0 1 1 4 0v7-5a2 2 0 1 1 4 0v9a7 7 0 0 1-7 7h-1a7 7 0 0 1-5-2l-4-4a2 2 0 0 1 3-3l2 2"/></svg></button>
           <button class="tool" id="clipsTool" title="Clips y capas" aria-label="Abrir clips y capas"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="14" height="5" rx="1"/><rect x="7" y="11" width="14" height="5" rx="1"/><path d="M3 19h18"/></svg></button>
           <button class="tool" id="resourcesTool" title="Recursos y símbolos (bocas, ojos, etc.)" aria-label="Abrir recursos y símbolos"><svg viewBox="0 0 24 24"><path d="M12 3 4 7.5 12 12l8-4.5L12 3Z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></svg></button>

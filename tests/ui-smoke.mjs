@@ -94,6 +94,8 @@ check('el proyecto se abre en el editor', $('#projectsModal').hidden);
 check('al entrar al proyecto la vista vuelve arriba', $('#projectsModal').scrollTop === 0 && window.document.documentElement.scrollTop === 0 && window.document.body.scrollTop === 0,
   `${$('#projectsModal').scrollTop}/${window.document.documentElement.scrollTop}/${window.document.body.scrollTop}`);
 check('el botón Salir conserva su texto', $('#exitEditorBtn span')?.textContent === 'Salir');
+check('las herramientas están organizadas en grupos accesibles', Boolean($('.tool-group[aria-label="Herramientas de dibujo"] [data-tool="brush"]')) && Boolean($('.tool-group[aria-label="Vista y recursos"] #handTool')));
+check('las herramientas de dibujo conservan su orden', $$('.tool-group[aria-label="Herramientas de dibujo"] [data-tool]').map((el) => el.dataset.tool).join(',') === 'brush,eraser,shape,fill,moveFrame');
 check('la barra de tamaño y opacidad está encima de la línea de tiempo',
   Boolean($('#brushQuickbar')) && Boolean($('#brushQuickbar').compareDocumentPosition($('#timeline')) & window.Node.DOCUMENT_POSITION_FOLLOWING));
 check('ya no existe el botón Usar color', !$('#applyColor') && !$('#cancelColor'));

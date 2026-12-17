@@ -57,3 +57,69 @@ button:focus-visible, input:focus-visible { outline: 2px solid #f2af96; outline-
   .project-modal-actions .button { min-height:32px; padding:6px 10px; }
 }
 @media (prefers-reduced-motion:reduce) { *, *::before, *::after { scroll-behavior:auto !important; transition-duration:0.01ms !important; animation-duration:0.01ms !important; animation-iteration-count:1 !important; } }
+
+/* Touch feedback: no WebKit flash, with a subtle pressed state instead. */
+a, button, input, select, textarea, [role="button"], [role="menuitem"] {
+  -webkit-tap-highlight-color: transparent;
+}
+button:not(:disabled), a[href], [role="button"]:not([aria-disabled="true"]), [role="menuitem"] {
+  transition: opacity 100ms ease, background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+button:not(:disabled):active, a[href]:active, [role="button"]:not([aria-disabled="true"]):active, [role="menuitem"]:active {
+  opacity: .7;
+}
+
+/* A consistent, grouped tool rail; the existing buttons retain their behavior. */
+.tool-rail {
+  padding: 14px 0 12px;
+  gap: 9px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #514b4d transparent;
+}
+.tool-group { align-items: center; gap: 4px; flex-shrink: 0; }
+.tool-group-label {
+  color: #8e898d;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  line-height: 1;
+  margin: 3px 0 5px;
+  text-transform: uppercase;
+}
+.tool { width: 40px; height: 40px; border: 1px solid transparent; color: #aaa5aa; }
+.tool:hover { background: #2a272b; color: #f1e9e6; }
+.tool.active { border-color: #765044; color: #ffc2aa; background: #49332d; }
+.rail-separator { width: 28px; margin: 2px 0; background: #393439; flex-shrink: 0; }
+.rail-bottom { flex-shrink: 0; padding-top: 4px; }
+.canvas-toolbar { gap: 12px; }
+.context-tools, .canvas-actions { min-width: 0; }
+.brush-quickbar { box-shadow: 0 -8px 24px #0002; }
+.timeline-head { gap: 8px; }
+.timeline-controls { min-width: 0; }
+.timeline-icon:hover, .mini-button:hover, .icon-button:hover { background-color: #383238; color: #f8e8e2; }
+.canvas-stage { box-shadow: 0 18px 60px #0008, 0 0 0 1px #ffffff18; }
+
+@media (max-width: 760px), (orientation: portrait) {
+  .workspace { grid-template-columns: 54px minmax(0, 1fr) !important; }
+  .tool-rail { padding: 10px 0; gap: 7px; }
+  .tool { width: 40px; height: 40px; }
+  .tool-group { gap: 3px; }
+  .tool-group-label { font-size: 7px; margin-bottom: 3px; }
+  .canvas-toolbar { gap: 6px; }
+  .timeline-head { padding-inline: 8px; }
+  .project-modal-actions { row-gap: 8px; }
+}
+
+/* In short landscape screens keep the canvas usable and the tools scrollable. */
+@media (orientation: landscape) and (max-height: 600px) {
+  .tool-rail { padding: 5px 0; gap: 3px; }
+  .tool-group { gap: 1px; }
+  .tool-group-label { margin: 2px 0 3px; font-size: 7px; }
+  .tool { width: 36px; height: 36px; }
+  .rail-separator { margin: 1px 0; }
+  .rail-bottom { margin-top: 0; }
+  .canvas-toolbar { flex-shrink: 0; }
+  .stage-wrap { min-height: 0; }
+}
