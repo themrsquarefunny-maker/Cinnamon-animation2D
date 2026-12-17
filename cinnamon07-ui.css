@@ -200,7 +200,8 @@
   bottom: 70px;
   z-index: 9;
   width: min(300px, calc(100% - 28px));
-  max-height: min(70vh, 520px);
+  /* .stage-wrap recorta con overflow:hidden: el panel nunca debe excederlo. */
+  max-height: min(calc(100% - 84px), 520px);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 12px;
@@ -445,7 +446,7 @@
     right: 8px;
     bottom: 66px;
     width: min(300px, calc(100% - 16px));
-    max-height: min(62vh, 460px);
+    max-height: min(calc(100% - 76px), 460px);
     padding: 10px;
   }
   .bones-fab { right: 10px; bottom: 10px; width: 44px; height: 44px; }
@@ -484,7 +485,7 @@
   .ruler-bar button,
   .bones-btn { min-height: 32px; font-size: 10px; }
   .brush-quickbar { padding: 4px 8px; }
-  .bones-panel { bottom: 62px; max-height: min(74vh, 430px); }
+  .bones-panel { bottom: 62px; max-height: min(calc(100% - 70px), 430px); }
   .bones-fab { bottom: 8px; right: 10px; width: 42px; height: 42px; }
 }
 
