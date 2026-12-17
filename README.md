@@ -17,6 +17,12 @@ La biblioteca de proyectos tiene una nueva capa visual y una cabecera React en `
 
 La cabecera usa Lucide y Framer Motion y respeta la preferencia de movimiento reducido. Tailwind está configurado sin preflight para no alterar los estilos existentes. Ejecuta `npm run typecheck` para comprobar TypeScript.
 
+## 0.7.0-beta.1 · avance en desarrollo
+
+Esta versión es **beta incompleta**, no una versión estable. Añade una pipeta que toma el color de la capa activa (un píxel transparente no cambia el color), círculos y polígonos regulares de seis lados al menú de formas, y mayor separación entre filas en la galería. La pipeta se usa dentro del editor de fotogramas; no muestrea la composición completa. El círculo y el polígono se trazan desde el centro hacia fuera.
+
+Siguen pendientes Alpha Lock, texto y fuentes importadas, nuevos motores de pincel (incluidos acuarela, carboncillo y pixel art), difuminado/mezcla y Bones. La migración del editor y sus diálogos a React también sigue pendiente. No deben considerarse validados hasta implementar y probar estas funciones, especialmente en Android físico. Se conserva el formato y la clave de almacenamiento existentes.
+
 ## Probar en Android
 
 Cada push a `main` o a una rama `arena/**`, cada pull request hacia `main` y cada ejecución manual generan APK de depuración y de release firmadas con la **misma clave universal** mediante [`.github/workflows/build.yml`](.github/workflows/build.yml).

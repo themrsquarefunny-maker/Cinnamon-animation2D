@@ -123,3 +123,9 @@ button:not(:disabled):active, a[href]:active, [role="button"]:not([aria-disabled
   .canvas-toolbar { flex-shrink: 0; }
   .stage-wrap { min-height: 0; }
 }
+
+/* More breathing room between rows, independently of the number of columns. */
+.project-list { row-gap: 24px; column-gap: 18px; }
+@media (max-width: 760px) { .project-list { row-gap: 18px; column-gap: 12px; } }
+#eyedropper-icon { display: grid; place-items: center; }
+.shape-menu { max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain; }
