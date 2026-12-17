@@ -239,3 +239,85 @@
   .brush-quickbar { padding: 4px 8px; }
   .bones-bar { bottom: 6px; }
 }
+
+/* 8. Galería de proyectos: el modal es columna y la lista desplaza su
+   propio scroll. Sin esto, con más de dos filas el contenido se recortaba
+   y los proyectos quedaban ocultos e inalcanzables. */
+#projectsModal {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.projects-modal > * {
+  flex-shrink: 0;
+}
+.projects-modal > .project-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.project-list {
+  grid-auto-rows: min-content;
+}
+.project-list > .project-card {
+  align-self: start;
+}
+
+/* 9. Configuración: todo el panel es deslizable en cualquier pantalla
+   (antes el scroll solo existía en pantallas bajas). */
+.project-settings-modal {
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+#projectSettingsModal {
+  padding: 16px 10px;
+  align-items: safe center;
+}
+@supports not (align-items: safe center) {
+  #projectSettingsModal { align-items: center; }
+}
+
+/* 10. Barra superior: desplazable sin recortes y con acciones nuevas
+   (color y ajustes) siempre accesibles. */
+.topbar {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  justify-content: flex-start;
+  gap: 10px;
+  overscroll-behavior-x: contain;
+}
+.topbar::-webkit-scrollbar { display: none; }
+.topbar > * { flex-shrink: 0; }
+.top-actions { margin-left: auto; }
+.top-color-btn,
+.top-settings-btn { display: grid; place-items: center; }
+.top-color-chip {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #26252b;
+  border: 1px solid #74747c;
+  display: block;
+}
+
+/* 11. Rail de herramientas: desplazable cuando no caben todas las
+   herramientas; los grupos nunca se comprimen ni se solapan. */
+.tool-rail {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: #3b3c45 transparent;
+  overscroll-behavior: contain;
+}
+.tool-rail::-webkit-scrollbar { width: 5px; }
+.tool-rail::-webkit-scrollbar-thumb { background: #3b3c45; border-radius: 3px; }
+.tool-group,
+.rail-separator,
+.rail-bottom { flex-shrink: 0; }
+.tool { flex-shrink: 0; }

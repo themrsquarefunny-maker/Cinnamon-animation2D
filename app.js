@@ -5290,6 +5290,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#colorSwatch span').style.background = color;
     $('#selectedColorChip').style.background = color;
     $('#verticalColorChip').style.background = color;
+    $('#topColorChip').style.background = color;
     updateBrushPreview();
     if (!$('#colorModal').hidden) drawSaturationValue();
     if (remember) rememberColor(color);
@@ -7021,6 +7022,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     syncBetaSettings();
     $('#projectSettingsModal').hidden = false;
   });
+  $('#topSettingsBtn').addEventListener('click', () => {
+    settingsOpenedFromHome = false;
+    syncBetaSettings();
+    $('#projectSettingsModal').hidden = false;
+  });
+  $('#topColorBtn').addEventListener('click', openColorPicker);
   $('#onionSettingsEnabled').addEventListener('change', (event) => { betaPreferences.onionEnabled = event.target.checked; saveBetaSettings(); });
   $('#onionCount').addEventListener('input', (event) => { betaPreferences.onionFrames = Math.max(1, Math.min(3, Number(event.target.value) || 1)); saveBetaSettings(); });
   $('#onionOpacity').addEventListener('input', (event) => { betaPreferences.onionOpacity = Math.max(5, Math.min(50, Number(event.target.value) || 18)); saveBetaSettings(); });
