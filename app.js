@@ -500,9 +500,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
     const durations = layer ? getSublayerDurations(clip, layer) : frames.map(() => 1);
     frames.splice(index, 0, canvas);
+    frameTextBases.splice(index, 0, null);
     durations.splice(index, 0, Math.max(1, Math.min(120, Math.round(exposure))));
     if (layer) {
-      setSublayerFrames(clip, layer, frames.map(frameData));
+      layer.texts = activeLayerTexts(layer).map((entry) => ({
+        ...entry, frame: entry.frame >= index ? entry.frame + 1 : entry.frame,
+      }));
+      setSublayerFrames(clip, layer, serializeFrames());
       setSublayerDurations(clip, layer, durations);
       layer.keyframes = (layer.keyframes || []).map((keyframe) => ({
         ...keyframe, frame: keyframe.frame >= index ? keyframe.frame + 1 : keyframe.frame,
@@ -516,13 +520,18 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
     const durations = layer ? getSublayerDurations(clip, layer) : frames.map(() => 1);
     frames.splice(index, 1);
+    frameTextBases.splice(index, 1);
     durations.splice(index, 1);
     if (layer) {
       if (!frames.length) {
         frames.push(blankFrame());
+        frameTextBases.push(null);
         durations.push(1);
       }
-      setSublayerFrames(clip, layer, frames.map(frameData));
+      layer.texts = activeLayerTexts(layer)
+        .filter((entry) => entry.frame !== index)
+        .map((entry) => ({ ...entry, frame: entry.frame > index ? entry.frame - 1 : entry.frame }));
+      setSublayerFrames(clip, layer, serializeFrames());
       setSublayerDurations(clip, layer, durations);
       layer.keyframes = (layer.keyframes || []).filter((keyframe) => keyframe.frame !== index)
         .map((keyframe) => ({ ...keyframe, frame: keyframe.frame > index ? keyframe.frame - 1 : keyframe.frame }));
@@ -711,11 +720,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     return timelineMode === 'frames' && activeClip()?.type === 'reference' ? activeSublayerId : '';
   }
   function mediaImage(data) {
-    if (!data) return null;
-    if (mediaImageCache.has(data)) {
-      const cached = mediaImageCache.get(data);
-      mediaImageCache.delete(data);
-      mediaImageCache.set(data, cached);
+    // Los fotogramas con texto editable se guardan como { image, … }.
+    const source = typeof data === 'object' && data !== null ? data.image : data;
+    if (!source || typeof source !== 'string') return null;
+    if (mediaImageCache.has(source)) {
+      const cached = mediaImageCache.get(source);
+      mediaImageCache.delete(source);
+      mediaImageCache.set(source, cached);
       return cached;
     }
     if (mediaImageCache.size >= MEDIA_CACHE_LIMIT) {
@@ -723,13 +734,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (oldestKey !== undefined) mediaImageCache.delete(oldestKey);
     }
     const image = new Image();
-    mediaImageCache.set(data, image);
+    mediaImageCache.set(source, image);
     image.onload = () => {
       if (drawing) return;
       if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
       else drawMain();
     };
-    image.src = data;
+    image.src = source;
     return image;
   }
   function videoElementFor(clip) {
@@ -911,7 +922,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const clip = activeClip();
     const layer = activeSublayer(clip);
     if (!isEditableClip(clip) || !layer || !frames.length) return;
-    setSublayerFrames(clip, layer, frames.map(frameData));
+    setSublayerFrames(clip, layer, serializeFrames());
     layer.current = current;
     clip.current = current;
     clip.duration = Math.max(Number(clip.duration) || 0, clipTimelineDuration(clip));
@@ -1077,7 +1088,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     project.height = H;
     project.fps = fps;
     project.current = Number(lastAnimation?.current) || 0;
-    project.frames = lastAnimation?.frames || (frames.length ? frames.map(frameData) : []);
+    project.frames = lastAnimation?.frames || (frames.length ? serializeFrames() : []);
     project.clips = clips.map(cloneClipRecord);
     project.activeClipId = activeClipId;
     project.activeSublayerId = activeSublayerId;
@@ -1550,6 +1561,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       frameDurations: layer ? getSublayerDurations(clip, layer) : null,
       frameDurationSeconds: layer ? getSublayerDurationSeconds(clip, layer) : null,
       keyframes: layer ? (layer.keyframes || []).map((keyframe) => ({ ...keyframe })) : null,
+      texts: layer ? (layer.texts || []).map((entry) => ({ ...entry })) : null,
+      frameBases: frameTextBases.map((base) => (base ? cloneSingleCanvas(base) : null)),
       motionKeyframes: clip?.type === 'motion' ? (clip.keyframes || []).map((keyframe) => ({ ...keyframe })) : null,
       motionTargets: clip?.type === 'motion' ? (clip.targets || []).map((target) => ({ ...target })) : null,
       clipDuration: clip?.duration,
@@ -1806,8 +1819,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       activeSublayerId = target.activeSublayerId || target.baseSublayerId || '';
       const layer = activeSublayer(target);
       const savedFrames = getSublayerFrames(target, layer);
-      const restored = await Promise.all(savedFrames.map(restoreData));
-      frames = restored.length ? restored : [blankFrame()];
+      frames = await restoreFrameList(savedFrames);
+      composeLayerTexts(layer);
       current = Math.max(0, Math.min(Number(layer.current ?? target.current) || 0, frames.length - 1));
       syncFramePlaybackPosition();
       if (options.stayInClipMode) {
@@ -2704,10 +2717,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         }
         setSublayerDurations(clip, layer, keptDurations);
         layer.keyframes = (layer.keyframes || []).filter((keyframe) => keyframe.frame < keepCount);
+        layer.texts = (layer.texts || []).filter((entry) => Number(entry.frame) < keepCount);
       });
       if (clip.id === activeClipId && timelineMode === 'frames') {
         const layer = activeSublayer(clip);
         frames.length = Math.max(1, getSublayerFrames(clip, layer).length);
+        frameTextBases.length = frames.length;
         current = Math.min(current, frames.length - 1);
         syncFramePlaybackPosition();
         drawMain();
@@ -2905,7 +2920,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       ? '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm7 0h4v14h-4z"/></svg><span>Pausar</span>'
       : '<svg viewBox="0 0 24 24"><path d="m8 5 12 7-12 7z"/></svg><span>Reproducir</span>';
     if (editableLayer) {
-      setSublayerFrames(clip, editableLayer, frames.map(frameData));
+      setSublayerFrames(clip, editableLayer, serializeFrames());
       editableLayer.current = current;
       clip.current = current;
       clip.duration = Math.max(Number(clip.duration) || 0, clipTimelineDuration(clip));
@@ -2975,6 +2990,103 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     maskContext.globalCompositeOperation = 'source-over';
     return alphaMaskCanvas;
   }
+
+  // ---- Texto editable -----------------------------------------------------
+  // Cada fotograma con textos guarda una base de píxeles sin ellos
+  // (frameTextBases) y los textos viven como objetos en layer.texts; la
+  // visualización se recomponiendo base + textos. Los proyectos antiguos
+  // (solo cadenas) siguen funcionando igual.
+  let frameTextBases = [];
+  let textDraft = null;
+  let importedFonts = [];
+  const SYSTEM_FONTS = ['sans-serif', 'serif', 'monospace', 'cursive', 'fantasy', 'Arial', 'Georgia', 'Courier New', 'Verdana', 'Trebuchet MS'];
+  function activeLayerTexts(layer = editableTimelineLayer()) {
+    if (!layer) return [];
+    if (!Array.isArray(layer.texts)) layer.texts = [];
+    return layer.texts;
+  }
+  function textsForFrame(index, layer = editableTimelineLayer()) {
+    return activeLayerTexts(layer).filter((entry) => Number(entry.frame) === index);
+  }
+  function frameHasEditableTexts(index) {
+    return textsForFrame(index).length > 0;
+  }
+  function ensureFrameTextBase(index) {
+    if (frameTextBases[index]) return frameTextBases[index];
+    const base = makeCanvas();
+    base.getContext('2d').drawImage(frames[index] || blankFrame(), 0, 0);
+    frameTextBases[index] = base;
+    return base;
+  }
+  function drawTextOn(context, entry) {
+    context.save();
+    context.fillStyle = /^#[0-9a-f]{6}$/i.test(entry.color || '') ? entry.color : '#1b1c22';
+    const weight = entry.bold ? 'bold ' : '';
+    const style = entry.italic ? 'italic ' : '';
+    const family = entry.font || 'sans-serif';
+    context.font = `${style}${weight}${Math.max(8, Number(entry.size) || 32)}px ${family}`;
+    context.textBaseline = 'top';
+    context.fillText(String(entry.text ?? ''), Number(entry.x) || 0, Number(entry.y) || 0);
+    context.restore();
+  }
+  function redrawFrameDisplay(index) {
+    const base = frameTextBases[index];
+    const display = frames[index];
+    if (!base || !display) return;
+    const context = display.getContext('2d');
+    context.clearRect(0, 0, W, H);
+    context.drawImage(base, 0, 0);
+    textsForFrame(index).forEach((entry) => drawTextOn(context, entry));
+    invalidateFrameCache(display);
+  }
+  function composeLayerTexts(layer) {
+    const list = Array.isArray(layer?.texts) ? layer.texts : [];
+    const seen = new Set();
+    list.forEach((entry) => {
+      const index = Number(entry.frame);
+      if (!Number.isInteger(index) || index < 0 || index >= frames.length || seen.has(index)) return;
+      seen.add(index);
+      if (!frameTextBases[index]) ensureFrameTextBase(index);
+      redrawFrameDisplay(index);
+    });
+  }
+  function frameEntryData(canvas, index) {
+    const texts = textsForFrame(index);
+    if (!texts.length) {
+      frameTextBases[index] = null;
+      return frameData(canvas);
+    }
+    const base = frameTextBases[index] || canvas;
+    return { image: frameData(base) };
+  }
+  function serializeFrames() {
+    return frames.map((canvas, index) => frameEntryData(canvas, index));
+  }
+  async function restoreFrameList(entries) {
+    const list = Array.isArray(entries) && entries.length ? entries : [null];
+    const restored = [];
+    const bases = [];
+    for (const entry of list) {
+      if (entry && typeof entry === 'object' && typeof entry.image === 'string') {
+        const base = await restoreData(entry.image);
+        bases.push(base);
+        const display = makeCanvas();
+        display.getContext('2d').drawImage(base, 0, 0);
+        restored.push(display);
+      } else {
+        bases.push(null);
+        restored.push(await restoreData(entry));
+      }
+    }
+    frameTextBases = bases;
+    return restored;
+  }
+  function previewTextFrame() {
+    const index = current;
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(strokeBase, 0, 0);
+    textsForFrame(index).forEach((entry) => drawTextOn(ctx, entry));
+  }
   function syncFrameSelectionUI() {
     const bar = $('#frameSelectionBar');
     if (!bar) return;
@@ -3036,10 +3148,19 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const start = Math.max(0, Math.min(frames.length, position));
     items.forEach((item, offset) => {
       frames.splice(start + offset, 0, item.canvas);
+      frameTextBases.splice(start + offset, 0, null);
       durations.splice(start + offset, 0, Math.max(1, Math.round(Number(item.exposure) || 1)));
     });
     if (layer) {
       const shift = items.length;
+      const movedTexts = activeLayerTexts(layer)
+        .map((entry) => ({ ...entry, frame: entry.frame >= start ? entry.frame + shift : entry.frame }));
+      items.forEach((item, offset) => {
+        (Array.isArray(item.texts) ? item.texts : []).forEach((entry) => {
+          movedTexts.push({ ...entry, id: createId(), frame: start + offset });
+        });
+      });
+      layer.texts = movedTexts.sort((a, b) => a.frame - b.frame);
       const moved = (layer.keyframes || []).map((keyframe) => ({
         ...keyframe,
         frame: keyframe.frame >= start ? keyframe.frame + shift : keyframe.frame,
@@ -3048,7 +3169,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         if (item.transform) moved.push({ frame: start + offset, ...item.transform });
       });
       layer.keyframes = moved.sort((a, b) => a.frame - b.frame);
-      setSublayerFrames(clip, layer, frames.map(frameData));
+      setSublayerFrames(clip, layer, serializeFrames());
       setSublayerDurations(clip, layer, durations);
       clip.duration = Math.max(Number(clip.duration) || 0, clipTimelineDuration(clip));
       syncClipTimeSeconds(clip);
@@ -3066,6 +3187,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         canvas: cloneSingleCanvas(frames[index]),
         exposure: Math.max(1, Math.round(durations[index] || 1)),
         transform: keyframeTransformAt(layer, index),
+        texts: textsForFrame(index, layer).map((entry) => ({ ...entry })),
       }));
     if (!items.length) return 0;
     frameClipboard = { frames: items, fps, width: W, height: H, copiedAt: Date.now() };
@@ -3111,6 +3233,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       canvas: scaleCanvasToProject(entry.canvas),
       exposure,
       transform: entry.transform,
+      texts: Array.isArray(entry.texts) ? entry.texts.map((textEntry) => ({ ...textEntry })) : [],
     }));
     pushHistory(true);
     const result = insertFramesAt(current + 1, items);
@@ -3145,7 +3268,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (exposure < 1) break;
       remainingBudget -= exposure;
       remainingSlots -= 1;
-      items.push({ canvas: cloneSingleCanvas(frames[index]), exposure, transform: keyframeTransformAt(layer, index) });
+      items.push({
+        canvas: cloneSingleCanvas(frames[index]),
+        exposure,
+        transform: keyframeTransformAt(layer, index),
+        texts: textsForFrame(index, layer).map((entry) => ({ ...entry })),
+      });
     }
     if (!items.length) return notify('El clip ya alcanzó su límite de fotogramas');
     pushHistory(true);
@@ -3174,17 +3302,24 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const removed = new Set(selected);
     [...selected].sort((a, b) => b - a).forEach((index) => {
       frames.splice(index, 1);
+      frameTextBases.splice(index, 1);
       durations.splice(index, 1);
     });
     const nextIndex = Math.max(0, Math.min(selected[0], frames.length - 1));
     if (layer) {
+      layer.texts = activeLayerTexts(layer)
+        .filter((entry) => !removed.has(entry.frame))
+        .map((entry) => ({
+          ...entry,
+          frame: entry.frame - selected.filter((index) => index < entry.frame).length,
+        }));
       layer.keyframes = (layer.keyframes || [])
         .filter((keyframe) => !removed.has(keyframe.frame))
         .map((keyframe) => ({
           ...keyframe,
           frame: keyframe.frame - selected.filter((index) => index < keyframe.frame).length,
         }));
-      setSublayerFrames(clip, layer, frames.map(frameData));
+      setSublayerFrames(clip, layer, serializeFrames());
       setSublayerDurations(clip, layer, durations);
       clip.duration = Math.max(1, Math.min(Number(clip.duration) || 1, Math.max(1, clipTimelineDuration(clip))));
       syncClipTimeSeconds(clip);
@@ -3290,11 +3425,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   function syncQuickBrush() {
     const style = activeBrushStyle();
-    const toolLabels = { brush: 'Pincel', eraser: 'Borrador', smudge: 'Difuminar', fill: 'Relleno', moveFrame: 'Mover', shape: 'Forma', eyedropper: 'Pipeta' };
+    const toolLabels = { brush: 'Pincel', eraser: 'Borrador', smudge: 'Difuminar', fill: 'Relleno', moveFrame: 'Mover', shape: 'Forma', text: 'Texto', eyedropper: 'Pipeta' };
     const name = $('#quickBrushName');
     if (name) name.textContent = tool === 'brush' ? (BETA_BRUSH_LABELS[style] || 'Pincel') : (toolLabels[tool] || 'Pincel');
     const badge = $('#quickBrushBadge');
-    if (badge) badge.hidden = tool !== 'brush' || style === 'solid';
+    if (badge) badge.hidden = tool !== 'brush' || !BETA_BRUSH_LABELS[style];
     const icon = $('#quickBrushIcon');
     if (icon) {
       if (tool === 'eraser') icon.textContent = '⌫';
@@ -3302,6 +3437,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       else if (tool === 'fill') icon.textContent = '◈';
       else if (tool === 'moveFrame') icon.textContent = '⤢';
       else if (tool === 'shape') icon.textContent = '／';
+      else if (tool === 'text') icon.textContent = 'T';
       else icon.textContent = style === 'storyboard' ? '▤' : style === 'shading' ? '◍' : '✳';
     }
     $('#brushQuickbar')?.classList.toggle('is-beta', style !== 'solid');
@@ -3495,12 +3631,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     };
     const labels = {
       brush: ['✳', 'Pincel'], eraser: ['⌫', 'Borrador'], smudge: ['≈', 'Difuminar'], shape: shapeLabels[shapeType],
-      fill: ['◈', 'Relleno'], eyedropper: ['', 'Pipeta'], moveFrame: ['⤢', 'Mover frame'],
+      text: ['T', 'Texto'], fill: ['◈', 'Relleno'], eyedropper: ['', 'Pipeta'], moveFrame: ['⤢', 'Mover frame'],
     };
     $('#currentToolIcon').textContent = labels[tool]?.[0] || '✳';
     $('#currentToolName').textContent = labels[tool]?.[1] || 'Pincel';
     syncQuickBrush();
-    art.style.cursor = tool === 'eraser' || tool === 'smudge' ? 'cell' : tool === 'moveFrame' ? 'move' : 'crosshair';
+    art.style.cursor = tool === 'eraser' || tool === 'smudge' ? 'cell' : tool === 'moveFrame' ? 'move' : tool === 'text' ? 'text' : 'crosshair';
     if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
     else drawMain();
   }
@@ -4026,7 +4162,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     target.restore();
   }
   function drawSegment(from, to) {
-    const target = tool === 'brush' && strokeBuffer ? strokeBuffer.getContext('2d') : ctx;
+    const target = tool === 'brush' && strokeBuffer
+      ? strokeBuffer.getContext('2d')
+      : (tool === 'eraser' && frameHasEditableTexts(current)) ? strokeBase.getContext('2d')
+      : ctx;
     if (tool === 'brush') {
       const style = activeBrushStyle();
       if (style === 'shading') { drawShadingSegment(from, to, target); return; }
@@ -4057,24 +4196,24 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   // Difuminar: arrastra los píxeles bajo el cursor para mezclar colores.
   // La opacidad actúa como fuerza de mezcla del trazo.
-  function smudgeAt(from, to) {
+  function smudgeAt(from, to, targetContext = ctx, sourceCanvas = art) {
     const patch = Math.max(8, Math.min(96, size * 2.2));
     const dx = to.x - from.x;
     const dy = to.y - from.y;
     const distance = Math.hypot(dx, dy);
     const steps = Math.max(1, Math.min(96, Math.ceil(distance / Math.max(2, patch * 0.3))));
     const strength = 0.25 + Math.max(0, Math.min(1, opacity)) * 0.6;
-    ctx.save();
-    ctx.globalAlpha = strength;
-    ctx.globalCompositeOperation = 'source-over';
+    targetContext.save();
+    targetContext.globalAlpha = strength;
+    targetContext.globalCompositeOperation = 'source-over';
     for (let index = 1; index <= steps; index += 1) {
       const t = index / steps;
       const x = from.x + dx * t;
       const y = from.y + dy * t;
-      ctx.drawImage(art, from.x - patch / 2, from.y - patch / 2, patch, patch,
+      targetContext.drawImage(sourceCanvas, from.x - patch / 2, from.y - patch / 2, patch, patch,
         x - patch / 2, y - patch / 2, patch, patch);
     }
-    ctx.restore();
+    targetContext.restore();
   }
 
   function flushStrokePreview() {
@@ -4087,6 +4226,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     // Alpha Lock: el trazo nuevo solo se compone donde ya había píxeles.
     ctx.drawImage(activeAlphaLock() ? maskedByFrameAlpha(strokeBuffer, strokeBase) : strokeBuffer, 0, 0);
     ctx.restore();
+    if (frameHasEditableTexts(current)) textsForFrame(current).forEach((entry) => drawTextOn(ctx, entry));
+    invalidateFrameCache(art);
   }
 
   function renderShape(to) {
@@ -4124,11 +4265,37 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
 
   function commitCanvasToCurrentFrame() {
-    const frame = ensureFrameWritable(current);
-    const frameContext = frame.getContext('2d');
-    frameContext.clearRect(0, 0, W, H);
-    frameContext.drawImage(art, 0, 0);
-    invalidateFrameCache(frame);
+    const index = current;
+    const texts = textsForFrame(index);
+    const base = frameTextBases[index];
+    if (!texts.length || !base) {
+      const frame = ensureFrameWritable(index);
+      const frameContext = frame.getContext('2d');
+      frameContext.clearRect(0, 0, W, H);
+      frameContext.drawImage(art, 0, 0);
+      invalidateFrameCache(frame);
+      return;
+    }
+    // Con texto editable el fotograma guardado es la base sin textos; los
+    // textos se recomponen sobre la visualización.
+    const baseContext = base.getContext('2d');
+    baseContext.clearRect(0, 0, W, H);
+    if (tool === 'brush' && strokeBase && strokeBuffer) {
+      baseContext.drawImage(strokeBase, 0, 0);
+      baseContext.save();
+      baseContext.globalAlpha = Math.max(0, Math.min(1, opacity));
+      baseContext.globalCompositeOperation = 'source-over';
+      baseContext.drawImage(activeAlphaLock() ? maskedByFrameAlpha(strokeBuffer, strokeBase) : strokeBuffer, 0, 0);
+      baseContext.restore();
+    } else if (tool === 'shape' && strokeBase && typeof preview !== 'undefined' && preview) {
+      baseContext.drawImage(strokeBase, 0, 0);
+      baseContext.drawImage(activeAlphaLock() ? maskedByFrameAlpha(preview, strokeBase) : preview, 0, 0);
+    } else if (strokeBase) {
+      // Eraser y difuminar actualizaron strokeBase en sitio.
+      baseContext.drawImage(strokeBase, 0, 0);
+    }
+    redrawFrameDisplay(index);
+    invalidateFrameCache(frames[index]);
   }
 
   function showGestureHud(message, timeout = 0) {
@@ -4224,7 +4391,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const x = Math.floor(location.x);
     const y = Math.floor(location.y);
     if (x < 0 || y < 0 || x >= W || y >= H) return;
-    const image = ctx.getImageData(0, 0, W, H);
+    // Con texto editable el relleno trabaja sobre la base sin textos.
+    const textFrameBase = frameHasEditableTexts(current) ? frameTextBases[current] : null;
+    const fillContext = textFrameBase ? textFrameBase.getContext('2d') : ctx;
+    const image = fillContext.getImageData(0, 0, W, H);
     const pixels = image.data;
     const start = (y * W + x) * 4;
     const target = [pixels[start], pixels[start + 1], pixels[start + 2], pixels[start + 3]];
@@ -4279,8 +4449,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       }
     }
     pushHistory();
-    ctx.putImageData(image, 0, 0);
-    commitCanvasToCurrentFrame();
+    fillContext.putImageData(image, 0, 0);
+    if (textFrameBase) {
+      redrawFrameDisplay(current);
+      invalidateFrameCache(frames[current]);
+    } else {
+      commitCanvasToCurrentFrame();
+    }
     drawMain();
     syncFrameData();
     persist();
@@ -4330,7 +4505,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     strokeFrameSnapshot.getContext('2d').drawImage(frames[current], 0, 0);
     strokeBuffer = makeCanvas();
     strokeBase = makeCanvas();
-    strokeBase.getContext('2d').drawImage(art, 0, 0);
+    const textFrame = frameHasEditableTexts(current);
+    if (textFrame) strokeBase.getContext('2d').drawImage(ensureFrameTextBase(current), 0, 0);
+    else strokeBase.getContext('2d').drawImage(art, 0, 0);
     undoStackBeforeStroke = undoStack.slice();
     redoStackBeforeStroke = redoStack.slice();
     pushHistory();
@@ -4358,19 +4535,188 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       }
       flushStrokePreview();
     } else if (tool === 'eraser') {
-      ctx.save();
-      setStrokeStyle(ctx);
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.globalAlpha = 1;
-      ctx.beginPath();
-      ctx.arc(startPoint.x, startPoint.y, size / 2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      const eraseTarget = textFrame ? strokeBase.getContext('2d') : ctx;
+      eraseTarget.save();
+      setStrokeStyle(eraseTarget);
+      eraseTarget.globalCompositeOperation = 'destination-out';
+      eraseTarget.globalAlpha = 1;
+      eraseTarget.beginPath();
+      eraseTarget.arc(startPoint.x, startPoint.y, size / 2, 0, Math.PI * 2);
+      eraseTarget.fill();
+      eraseTarget.restore();
+      if (textFrame) previewTextFrame();
     } else if (tool === 'smudge') {
       // El muestreo ocurre al mover: el primer punto es el origen del arrastre.
       previousPoint = startPoint;
     }
   }
+  // ---- Herramienta Texto + importación de fuentes TTF/OTF ----------------
+  function syncTextFontOptions() {
+    const select = $('#textFontSelect');
+    if (!select) return;
+    const previous = select.value;
+    select.innerHTML = '';
+    [...SYSTEM_FONTS, ...importedFonts.map((font) => font.name)].forEach((family) => {
+      const option = document.createElement('option');
+      option.value = family;
+      option.textContent = importedFonts.some((font) => font.name === family) ? `${family} (importada)` : family;
+      select.append(option);
+    });
+    if ([...select.options].some((option) => option.value === previous)) select.value = previous;
+    const status = $('#textFontStatus');
+    if (status) status.textContent = importedFonts.length
+      ? `Fuentes del sistema · ${importedFonts.length} importada${importedFonts.length === 1 ? '' : 's'}`
+      : 'Fuentes del sistema';
+  }
+  async function registerImportedFont(font, save = true) {
+    if (!font?.name || typeof font.dataURL !== 'string') return false;
+    if (!importedFonts.some((item) => item.name === font.name)) {
+      importedFonts.push({ name: font.name, dataURL: font.dataURL });
+    }
+    if (typeof window.FontFace === 'function') {
+      try {
+        const face = new window.FontFace(font.name, `url(${font.dataURL})`);
+        await face.load();
+        document.fonts.add(face);
+      } catch (error) {
+        console.warn('No se pudo cargar la fuente importada', font.name, error);
+      }
+    }
+    if (save) {
+      try {
+        localStorage.setItem('cinnamon-fonts-v1', JSON.stringify(importedFonts));
+      } catch (error) {
+        notify('No se pudo guardar la fuente: almacenamiento lleno');
+        return false;
+      }
+    }
+    syncTextFontOptions();
+    return true;
+  }
+  (async function loadImportedFonts() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('cinnamon-fonts-v1') || '[]');
+      if (Array.isArray(saved)) {
+        for (const font of saved) await registerImportedFont(font, false);
+      }
+    } catch (error) { /* fuente opcional */ }
+    syncTextFontOptions();
+  })();
+  function textEntryAt(location) {
+    const entries = textsForFrame(current);
+    if (!entries.length) return null;
+    const context = art.getContext('2d');
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const entry = entries[index];
+      context.save();
+      context.font = `${entry.italic ? 'italic ' : ''}${entry.bold ? 'bold ' : ''}${Math.max(8, Number(entry.size) || 32)}px ${entry.font || 'sans-serif'}`;
+      const width = context.measureText(entry.text).width || 0;
+      context.restore();
+      const height = (Number(entry.size) || 32) * 1.25;
+      if (location.x >= entry.x - 6 && location.x <= entry.x + width + 6
+        && location.y >= entry.y - 6 && location.y <= entry.y + height) return entry;
+    }
+    return null;
+  }
+  function openTextEditor(target) {
+    const layer = editableTimelineLayer();
+    if (!layer) {
+      notify('Abre primero un clip de animación o referencia');
+      setTool('brush');
+      return;
+    }
+    const existing = target && target.id ? target : null;
+    textDraft = existing
+      ? { id: existing.id, frame: existing.frame, x: existing.x, y: existing.y }
+      : { id: null, frame: current, x: Math.max(0, Math.round(target?.x ?? 48)), y: Math.max(0, Math.round(target?.y ?? 48)) };
+    $('#textModalTitle').textContent = existing ? 'Editar texto' : 'Agregar texto';
+    $('#textInput').value = existing?.text ?? '';
+    $('#textSizeInput').value = String(existing?.size ?? 42);
+    $('#textColorInput').value = existing?.color ?? '#1b1c22';
+    syncTextFontOptions();
+    const fontSelect = $('#textFontSelect');
+    const wantedFont = existing?.font || 'sans-serif';
+    fontSelect.value = [...fontSelect.options].some((option) => option.value === wantedFont) ? wantedFont : 'sans-serif';
+    $('#deleteTextBtn').hidden = !existing;
+    $('#textModal').hidden = false;
+    setTimeout(() => $('#textInput').focus(), 40);
+  }
+  function closeTextEditor() {
+    $('#textModal').hidden = true;
+    textDraft = null;
+  }
+  function applyTextFromModal() {
+    const layer = editableTimelineLayer();
+    if (!layer || !textDraft) return closeTextEditor();
+    const text = $('#textInput').value;
+    if (!text.trim()) return notify('Escribe un texto o cancela');
+    const frame = textDraft.frame;
+    if (!Number.isInteger(frame) || frame < 0 || frame >= frames.length) {
+      closeTextEditor();
+      return notify('Fotograma no disponible');
+    }
+    const size = Math.max(8, Math.min(400, Number($('#textSizeInput').value) || 32));
+    const color = $('#textColorInput').value || '#1b1c22';
+    const font = $('#textFontSelect').value || 'sans-serif';
+    pushHistory();
+    ensureFrameTextBase(frame);
+    const list = activeLayerTexts(layer);
+    const existing = textDraft.id ? list.find((item) => item.id === textDraft.id) : null;
+    if (existing) {
+      Object.assign(existing, { text, size, color, font });
+    } else {
+      list.push({
+        id: createId(), frame, text, x: textDraft.x, y: textDraft.y,
+        size, color, font, bold: false, italic: false,
+      });
+    }
+    redrawFrameDisplay(frame);
+    closeTextEditor();
+    drawMain();
+    syncFrameData();
+    persist();
+    notify('Texto aplicado');
+  }
+  function deleteTextFromModal() {
+    const layer = editableTimelineLayer();
+    if (!layer || !textDraft?.id) return closeTextEditor();
+    const frame = textDraft.frame;
+    pushHistory();
+    const list = activeLayerTexts(layer);
+    const index = list.findIndex((item) => item.id === textDraft.id);
+    if (index >= 0) list.splice(index, 1);
+    if (frame >= 0 && frame < frames.length) {
+      redrawFrameDisplay(frame);
+      if (!textsForFrame(frame, layer).length) frameTextBases[frame] = null;
+    }
+    closeTextEditor();
+    drawMain();
+    syncFrameData();
+    persist();
+    notify('Texto eliminado');
+  }
+  $('#closeTextModal').addEventListener('click', closeTextEditor);
+  $('#cancelTextBtn').addEventListener('click', closeTextEditor);
+  $('#applyTextBtn').addEventListener('click', applyTextFromModal);
+  $('#deleteTextBtn').addEventListener('click', deleteTextFromModal);
+  $('#textModal').addEventListener('click', (event) => {
+    if (event.target === $('#textModal')) closeTextEditor();
+  });
+  $('#importFontBtn').addEventListener('click', () => $('#fontFileInput').click());
+  $('#fontFileInput').addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!/\.(ttf|otf|woff2?|ttc)$/i.test(file.name)) return notify('Formato no soportado: usa TTF, OTF o WOFF');
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const baseName = file.name.replace(/\.[^.]+$/, '').replace(/[^\w \-ÁÉÍÓÚáéíóúñÑ]/g, '').trim().slice(0, 40) || 'Fuente importada';
+      const ok = await registerImportedFont({ name: baseName, dataURL: String(reader.result) });
+      if (ok) notify(`Fuente “${baseName}” instalada`);
+    };
+    reader.onerror = () => notify('No se pudo leer el archivo de fuente');
+    reader.readAsDataURL(file);
+  });
   $('#stageWrap').addEventListener('pointerdown', (event) => {
     if (isPlaying || event.target.closest('button,input,canvas:not(#artCanvas)')) return;
     const location = point(event);
@@ -4378,6 +4724,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const editableLayer = timelineMode === 'frames' && isEditableClip(activeClip()) ? activeSublayer() : null;
     if (insideCanvas && editableLayer?.locked && !navigationMode && tool !== 'eyedropper') {
       notify(`${editableLayer.name} está bloqueada; desbloquéala para editar`);
+      return;
+    }
+    if (insideCanvas && tool === 'text' && !navigationMode && editableLayer) {
+      gestureMode = 'none';
+      openTextEditor(textEntryAt(location) || { x: location.x, y: location.y });
       return;
     }
     const canTransform = tool === 'moveFrame'
@@ -4479,6 +4830,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (guideShouldSnapTool()) location = snapPointToGuide(location);
       drawSegment(previousPoint, location);
       if (tool === 'brush') flushStrokePreview();
+      else if (tool === 'eraser' && frameHasEditableTexts(current)) previewTextFrame();
       previousPoint = location;
     } else if (tool === 'smudge') {
       let location = {
@@ -4486,7 +4838,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         y: previousPoint.y + (rawLocation.y - previousPoint.y) * 0.5,
       };
       if (guideShouldSnapTool()) location = snapPointToGuide(location);
-      smudgeAt(previousPoint, location);
+      if (frameHasEditableTexts(current)) {
+        smudgeAt(previousPoint, location, strokeBase.getContext('2d'), strokeBase);
+        previewTextFrame();
+      } else {
+        smudgeAt(previousPoint, location);
+      }
       previousPoint = location;
     } else {
       renderShape(guideShouldSnapTool() ? snapPointToGuide(rawLocation) : rawLocation);
@@ -4505,10 +4862,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       let last = point(event);
       if (guideShouldSnapTool()) last = snapPointToGuide(last);
       if (Math.hypot(last.x - previousPoint.x, last.y - previousPoint.y) > 0.5) {
-        if (tool === 'smudge') smudgeAt(previousPoint, last);
-        else drawSegment(previousPoint, last);
+        if (tool === 'smudge') {
+          if (frameHasEditableTexts(current)) smudgeAt(previousPoint, last, strokeBase.getContext('2d'), strokeBase);
+          else smudgeAt(previousPoint, last);
+        } else drawSegment(previousPoint, last);
       }
       if (tool === 'brush') flushStrokePreview();
+      else if (tool === 'eraser' && frameHasEditableTexts(current)) previewTextFrame();
     }
     commitCanvasToCurrentFrame();
     drawMain();
@@ -6225,7 +6585,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     return {
       format: 'lig-animation-project', version: 1, id: activeProjectId, name: projectName,
       width: W, height: H, fps, current, fillTolerance, activeClipId, activeSublayerId, stretchFrameEnabled: true,
-      brush: { size, opacity, smoothing, tip: brushTip, color, style: brushStyle }, frames: frames.map(frameData),
+      brush: { size, opacity, smoothing, tip: brushTip, color, style: brushStyle }, frames: serializeFrames(),
       clips: clips.map(cloneClipRecord),
       resourceGroups: cloneResourceGroups(resourceGroups),
     };
@@ -6444,7 +6804,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (isEditableClip(loadedClip)) {
       const layer = activeSublayer(loadedClip);
       const savedFrames = getSublayerFrames(loadedClip, layer);
-      frames = await Promise.all(savedFrames.map(restoreData));
+      frames = await restoreFrameList(savedFrames);
+      composeLayerTexts(layer);
       if (!frames.length) frames = [blankFrame()];
       current = Math.max(0, Math.min(Number(layer.current ?? loadedClip.current) || 0, frames.length - 1));
     }
@@ -6687,7 +7048,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     selectedStretchFrames = new Set(state.selectedStretchFrames || [current]);
     lastFrameAnchor = current;
     if (layer) {
-      setSublayerFrames(clip, layer, frames.map(frameData));
+      if (Array.isArray(state.texts)) layer.texts = state.texts.map((entry) => ({ ...entry }));
+      if (Array.isArray(state.frameBases)) {
+        frameTextBases = state.frameBases.map((base) => (base ? base : null));
+      }
+      setSublayerFrames(clip, layer, serializeFrames());
       if (Array.isArray(state.frameDurationSeconds)) setSublayerDurationsFromSeconds(clip, layer, state.frameDurationSeconds, fps);
       else if (Array.isArray(state.frameDurations)) setSublayerDurations(clip, layer, state.frameDurations);
       layer.keyframes = (state.keyframes || []).map((keyframe) => ({ ...keyframe }));
@@ -7099,6 +7464,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (key === 'r') { setShapeType('rectangle'); setTool('shape'); }
     if (key === 'o') { setShapeType('ellipse'); setTool('shape'); }
     if (key === 'm') setTool('moveFrame');
+    if (key === 't') setTool('text');
     if (key === 'v') setNavigationMode(!navigationMode);
     if (key === 'g') toggleRulerGuide();
   });
@@ -7111,7 +7477,28 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const dataFrameLimit = timelineFrameLimit(dataFps);
     const types = new Set(['animation', 'motion', 'video', 'camera', 'background', 'reference', 'audio']);
     const validFrames = (value) => Array.isArray(value)
-      ? value.filter((frame) => typeof frame === 'string' && frame.startsWith('data:image/')).slice(0, MAX_DRAWING_FRAMES) : [];
+      ? value.filter((frame) => (typeof frame === 'string' && frame.startsWith('data:image/'))
+        || (frame && typeof frame === 'object' && typeof frame.image === 'string' && frame.image.startsWith('data:image/')))
+        .slice(0, MAX_DRAWING_FRAMES) : [];
+    const normalizedTexts = (texts, frameCount) => (Array.isArray(texts) ? texts : [])
+      .map((entry) => {
+        if (!entry || typeof entry !== 'object') return null;
+        const frame = Number(entry.frame);
+        if (!Number.isInteger(frame) || frame < 0 || frame >= frameCount) return null;
+        return {
+          id: typeof entry.id === 'string' && entry.id ? entry.id : createId(),
+          frame,
+          text: String(entry.text ?? '').slice(0, 2000),
+          x: Number(entry.x) || 0,
+          y: Number(entry.y) || 0,
+          size: Math.min(400, Math.max(8, Number(entry.size) || 32)),
+          color: /^#[0-9a-f]{6}$/i.test(entry.color || '') ? entry.color : '#1b1c22',
+          font: typeof entry.font === 'string' && entry.font ? entry.font.slice(0, 80) : 'sans-serif',
+          bold: !!entry.bold,
+          italic: !!entry.italic,
+        };
+      })
+      .filter(Boolean);
     const normalizedDurations = (saved, count) => normalizeFrameDurations(saved, count, dataFrameLimit);
     const normalizedDurationSeconds = (saved, frameDurations, sourceFps) => Array.from({ length: frameDurations.length }, (_, index) => {
       const value = Number(saved?.[index]);
@@ -7179,6 +7566,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
           alphaLock: rawLayer.alphaLock === true,
           opacity: Number.isFinite(Number(rawLayer.opacity)) ? Math.max(0, Math.min(1, Number(rawLayer.opacity))) : 1,
           keyframes: normalizedKeyframes(rawLayer.keyframes, Math.max(0, layerFrames.length - 1)),
+          texts: normalizedTexts(rawLayer.texts, Math.max(1, layerFrames.length)),
         };
         normalizedLayer.frameDurations = layerDurations;
         if (!isBase) {
@@ -7370,7 +7758,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (isEditableClip(startupClip)) {
       const layer = activeSublayer(startupClip);
       const savedFrames = getSublayerFrames(startupClip, layer);
-      frames = await Promise.all(savedFrames.map(restoreData));
+      frames = await restoreFrameList(savedFrames);
+      composeLayerTexts(layer);
       if (!frames.length) frames = [blankFrame()];
       current = Math.max(0, Math.min(Number(layer.current ?? startupClip.current) || 0, frames.length - 1));
     }

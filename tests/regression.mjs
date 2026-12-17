@@ -614,6 +614,61 @@ const strokeRecordsFor = async (preset, pointerId) => {
     `${cells.length} celdas · ${records.filter(({ draw }) => draw.type === 'lineTo').length} líneas`);
 }
 
+// ---------------------------------------------------------------------------
+// 7) Texto editable: persiste, se reedita y sobrevive a los trazos
+// ---------------------------------------------------------------------------
+const canvasTap = async (pointerId, x, y) => {
+  const opts = { bubbles: true, pointerId, pointerType: 'mouse', clientX: x, clientY: y };
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerdown', opts));
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerup', opts));
+  await sleep(80);
+};
+click($('[data-tool="text"]'));
+await sleep(60);
+check('regresión: la herramienta Texto se activa', $('#currentToolName').textContent === 'Texto');
+await canvasTap(120, 400, 300);
+check('regresión: tocar el lienzo con Texto abre el editor', !$('#textModal').hidden);
+$('#textInput').value = 'Hola Cinnamon';
+$('#textSizeInput').value = '48';
+click($('#applyTextBtn'));
+await sleep(450);
+check('regresión: aplicar el texto cierra el editor', $('#textModal').hidden);
+let textStorage = window.localStorage.getItem('lig-projects-v1') || '';
+check('regresión: el texto se guarda en el proyecto', textStorage.includes('Hola Cinnamon'), 'sin texto en storage');
+check('regresión: el fotograma con texto se guarda con su imagen base', textStorage.includes('"image":"data:image'),
+  'sin imagen base');
+await canvasTap(121, 415, 315);
+check('regresión: tocar el texto existente lo abre para editar',
+  !$('#textModal').hidden && $('#textModalTitle').textContent === 'Editar texto',
+  $('#textModalTitle').textContent);
+click($('#cancelTextBtn'));
+await sleep(60);
+{
+  // Un trazo sobre el fotograma no debe rasterizar el texto: sigue editable
+  // y el proyecto sigue guardando la imagen base separada.
+  click($('[data-tool="brush"]'));
+  click($('[data-preset="technical"]'));
+  await sleep(60);
+  await stroke(122, { x: 640, y: 520 }, { x: 820, y: 560 });
+  await sleep(450);
+  textStorage = window.localStorage.getItem('lig-projects-v1') || '';
+  check('regresión: el texto sobrevive a un trazo (no se rasteriza)',
+    textStorage.includes('Hola Cinnamon') && textStorage.includes('"image":"data:image'),
+    'el texto se perdió al pintar');
+}
+click($('[data-tool="text"]'));
+await sleep(60);
+await canvasTap(123, 415, 315);
+check('regresión: el texto sigue editable tras pintar',
+  !$('#textModal').hidden && $('#textModalTitle').textContent === 'Editar texto',
+  $('#textModal').hidden ? 'editor cerrado' : $('#textModalTitle').textContent);
+click($('#deleteTextBtn'));
+await sleep(450);
+textStorage = window.localStorage.getItem('lig-projects-v1') || '';
+check('regresión: eliminar el texto limpia el proyecto',
+  !textStorage.includes('Hola Cinnamon') && !textStorage.includes('"image":"data:image'),
+  'el texto o la base quedaron huérfanos');
+
 check('sin errores de ejecución en consola', errors.length === 0, errors.slice(0, 3).join(' | '));
 
 console.log(problems.length ? `\nPROBLEMAS: ${problems.join(' | ')}` : '\nTODO OK');
