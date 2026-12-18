@@ -5,6 +5,7 @@
   z-index: 7;
   pointer-events: none;
 }
+.point-rig-layer[hidden] { display: none !important; }
 /* El rig tiene un overlay propio: la regla no lo borra y nunca se exporta. */
 .point-rig-layer {
   z-index: 7;
@@ -201,17 +202,17 @@
 }
 .bones-panel {
   position: absolute;
-  right: 14px;
-  bottom: 70px;
+  right: 12px;
+  bottom: 66px;
   z-index: 9;
-  width: min(300px, calc(100% - 28px));
+  width: min(266px, calc(100% - 24px));
   /* .stage-wrap recorta con overflow:hidden: el panel nunca debe excederlo. */
-  max-height: min(calc(100% - 84px), 520px);
+  max-height: min(58%, 400px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 12px;
+  padding: 9px 10px;
   border: 1px solid #3b3d47;
-  border-radius: 14px;
+  border-radius: 12px;
   background: rgba(23, 24, 29, 0.97);
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
   scrollbar-width: thin;
@@ -221,23 +222,52 @@
 .bones-panel-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
+  gap: 6px;
+  margin-bottom: 6px;
 }
-.bones-panel-head strong { font: 700 13px var(--sans); color: #f0eff2; }
-.bones-panel-head .modal-close { font-size: 20px; line-height: 16px; padding: 2px 6px; }
-.bones-section { padding: 9px 0 10px; border-top: 1px solid #2c2d34; }
-.bones-section h3 {
-  margin: 0 0 7px;
-  font: 600 10px var(--mono);
-  letter-spacing: 1px;
+.bones-panel-head strong { font: 700 12px var(--sans); color: #f0eff2; }
+.bones-state {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid #3f3a41;
+  border-radius: 999px;
+  padding: 1px 6px;
+  color: #e9b8a4;
+  font: 600 9px var(--mono);
+  text-align: center;
+}
+.bones-panel-head .modal-close { font-size: 18px; line-height: 14px; padding: 2px 5px; }
+.bones-section { padding: 6px 0; border-top: 1px solid #2c2d34; }
+.bones-section:first-of-type { border-top: 0; padding-top: 0; }
+.bones-section > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  list-style: none;
+  padding: 2px 0;
+  font: 600 9px var(--mono);
+  letter-spacing: .9px;
   color: #a4a4ae;
   text-transform: uppercase;
+  user-select: none;
 }
-.bones-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.bones-section > summary::-webkit-details-marker { display: none; }
+.bones-section > summary::before {
+  content: '▸';
+  font-size: 9px;
+  color: #7d7a82;
+  transition: transform .12s ease;
+}
+.bones-section[open] > summary::before { content: '▾'; }
+.bones-section > summary:hover { color: #d9d5dc; }
+.bones-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
 .bones-btn {
-  min-height: 30px;
-  padding: 0 10px;
+  min-height: 28px;
+  padding: 0 8px;
   border: 1px solid #34363f;
   border-radius: 8px;
   background: #22232a;
@@ -254,9 +284,9 @@
   color: #f4a58d;
 }
 .bones-btn.danger:hover { border-color: #b4544a; color: #ff9f92; }
-.bones-note { margin: 7px 0 0; color: #8f8e99; font-size: 10px; line-height: 1.45; }
+.bones-note { margin: 5px 0 0; color: #8f8e99; font-size: 9px; line-height: 1.4; }
 .bones-empty { margin: 4px 0; color: #75767f; font-size: 10px; }
-.bones-tree { display: flex; flex-direction: column; gap: 3px; max-height: 168px; overflow-y: auto; }
+.bones-tree { display: flex; flex-direction: column; gap: 2px; max-height: 104px; overflow-y: auto; margin-top: 5px; }
 .bones-tree-row {
   display: flex;
   align-items: center;
@@ -316,10 +346,11 @@
 .bones-move-pad {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 5px;
+  gap: 4px;
+  margin-top: 5px;
 }
 .bones-move-pad button {
-  min-height: 34px;
+  min-height: 30px;
   border: 1px solid #34363f;
   border-radius: 8px;
   background: #22232a;
@@ -447,14 +478,66 @@
 @media (max-width: 760px), (orientation: portrait) {
   .ruler-bar { top: 8px; gap: 4px; padding: 5px 6px; }
   .ruler-bar button { min-height: 34px; padding: 0 9px; font-size: 10px; }
+  /* En móvil el lienzo es pequeño: el panel se ancla al borde inferior del
+     área de trabajo y el lienzo sube, de modo que nunca queda tapado.
+     `.stage-wrap` usa `contain: layout`, así que `position: fixed` se
+     resolvería contra él: se usa absoluto + clase de hoja abierta. */
   .bones-panel {
+    position: absolute;
+    left: 8px;
     right: 8px;
-    bottom: 66px;
-    width: min(300px, calc(100% - 16px));
-    max-height: min(calc(100% - 76px), 460px);
-    padding: 10px;
+    bottom: calc(6px + env(safe-area-inset-bottom));
+    width: auto;
+    max-width: none;
+    max-height: 42%;
+    padding: 8px 10px;
+    border-radius: 14px;
   }
+  .stage-wrap.bones-panel-open,
+  .stage-wrap.rig-panel-open {
+    align-items: flex-start;
+    padding-top: 10px;
+  }
+  /* Barra superior: acciones principales siempre visibles en 390 px. */
+  .topbar {
+    padding: 0 8px;
+    gap: 6px;
+    overflow: visible;
+  }
+  .topbar .top-divider,
+  .topbar .top-color-btn { display: none; }
+  .top-actions { gap: 3px; }
+  .mode-switch { padding: 2px; }
+  .mode-switch-btn { padding: 9px 10px; min-height: 40px; }
+  .topbar .exit-editor-button { padding: 9px 10px; }
+  #exportBtn { padding: 10px 11px; min-width: 44px; min-height: 40px; }
+  #exportBtn span { display: none; }
+  /* Controles de la línea de tiempo: una sola fila desplazable con
+     Reproducir siempre a la vista; antes los iconos se aplastaban y el
+     botón de reproducción quedaba fuera de pantalla. */
+  .timeline-head {
+    height: auto;
+    min-height: 48px;
+    padding: 6px 8px;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+  .timeline-controls {
+    flex: 1 1 100%;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    justify-content: flex-start;
+    gap: 4px;
+    scrollbar-width: none;
+  }
+  .timeline-controls::-webkit-scrollbar { display: none; }
+  .timeline-controls > * { flex: 0 0 auto; }
+  .timeline-controls .play-button { order: -1; }
   .bones-fab { right: 10px; bottom: 10px; width: 44px; height: 44px; }
+  /* La bolita flotante nunca queda debajo de las hojas inferiores. */
+  .stage-wrap.bones-panel-open .bones-fab { bottom: calc(42% + 12px); }
+  .stage-wrap.rig-panel-open .bones-fab { bottom: calc(51% + 12px); }
   #alphaLockBtn { min-height: 32px; }
 }
 
@@ -490,8 +573,39 @@
   .ruler-bar button,
   .bones-btn { min-height: 32px; font-size: 10px; }
   .brush-quickbar { padding: 4px 8px; }
-  .bones-panel { bottom: 62px; max-height: min(calc(100% - 70px), 430px); }
-  .bones-fab { bottom: 8px; right: 10px; width: 42px; height: 42px; }
+  /* Móvil apaisado: la línea de tiempo baja y el lienzo se limita por alto
+     para que no quede recortado fuera del área de trabajo. */
+  .timeline { height: 118px; }
+  .canvas-stage {
+    width: auto;
+    height: calc(100% - 12px);
+    max-height: 100%;
+    max-width: calc(100% - 16px);
+    aspect-ratio: var(--canvas-aspect, 16 / 9);
+  }
+  /* Los paneles pasan a ser hoja lateral derecha y el lienzo se alinea a la
+     izquierda: nunca se tapan entre sí. */
+  .bones-panel {
+    top: 8px;
+    bottom: 8px;
+    left: auto;
+    right: 8px;
+    width: min(340px, 46%);
+    max-width: none;
+    max-height: none;
+  }
+  .stage-wrap.bones-panel-open,
+  .stage-wrap.rig-panel-open {
+    justify-content: flex-start;
+    padding-left: 10px;
+  }
+  .stage-wrap.bones-panel-open .bones-fab,
+  .stage-wrap.rig-panel-open .bones-fab {
+    right: calc(min(340px, 46%) + 18px);
+    bottom: 8px;
+    width: 42px;
+    height: 42px;
+  }
 }
 
 /* 8. Galería de proyectos: el modal es columna y la lista desplaza su
@@ -575,3 +689,51 @@
 .rail-separator,
 .rail-bottom { flex-shrink: 0; }
 .tool { flex-shrink: 0; }
+
+/* Carpeta de exportación recordada (File System Access API). */
+.export-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 8px 9px;
+  border: 1px solid #34363f;
+  border-radius: 9px;
+  background: #1c1d23;
+}
+.export-folder-row[hidden] { display: none; }
+.export-folder-icon { color: #e9a78f; font-size: 15px; }
+.export-folder-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.export-folder-copy strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #e6e3e6;
+  font: 600 11px var(--sans);
+}
+.export-folder-copy small { color: #92909a; font-size: 9px; line-height: 1.35; }
+.export-folder-btn {
+  min-height: 30px;
+  padding: 0 9px;
+  border: 1px solid #4a3b35;
+  border-radius: 7px;
+  background: #302622;
+  color: #f0b096;
+  font: 600 10px var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.export-folder-btn:hover { background: #3d2d27; }
+.export-folder-forget {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #8b8993;
+  font-size: 15px;
+  cursor: pointer;
+}
+.export-folder-forget[hidden] { display: none; }
+.export-folder-forget:hover { background: #332f36; color: #f2a08c; }

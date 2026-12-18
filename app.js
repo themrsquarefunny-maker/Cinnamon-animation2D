@@ -1,7 +1,12 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality, canEncodeAudio, canEncodeVideo } from 'mediabunny';
+import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality, canEncodeAudio, getFirstEncodableVideoCodec } from 'mediabunny';
+import { assertPlayableMp4 } from './src/export/mp4.ts';
+import {
+  chooseExportFolder, folderExportSupported, forgetExportFolder, getRememberedFolder,
+  queryFolderPermission, requestFolderPermission, reuseExportFolder, writeFileToFolder,
+} from './src/export/folder.ts';
 import {
   RIG_CHANGE_EVENT, RIG_VISIBILITY_EVENT,
   addRigPoint, basePositions, captureRigPose, cloneRig, computeMeshGeometry,
@@ -1810,6 +1815,7 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
   }
   function resetFrameEditorContext() {
     if (rigPanelOpen) setRigPanelOpen(false);
+    resetRigContext();
     undoStack = [];
     redoStack = [];
     selectedStretchFrames.clear();
@@ -1837,6 +1843,9 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
 
   function setTimelineMode(mode) {
     if (timelineMode !== mode && isPlaying) stopPlayback();
+    // Los controles de Huesos solo existen en el editor de fotogramas: al
+    // volver a la composición se apagan sin tocar los datos del rig.
+    if (mode !== 'frames') exitBonesModeForContext();
     if (mode !== 'frames' && rigPanelOpen) setRigPanelOpen(false);
     timelineMode = mode === 'frames' ? 'frames' : 'clips';
     syncTimelineScale();
@@ -5158,12 +5167,64 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
       fab.hidden = !bonesMode;
       fab.setAttribute('aria-expanded', String(bonesMode && !!panel && !panel.hidden));
     }
+    // En Normal el overlay desaparece aunque un redibujado llegue tarde.
+    if (pointRigCanvas) pointRigCanvas.hidden = !bonesMode;
+    if (!bonesMode) rigctx?.clearRect(0, 0, W, H);
+    syncStageSheets();
   }
-  function setWorkMode(mode) {
+  // En móvil los paneles se abren como hoja inferior dentro del área de
+  // trabajo; el lienzo sube para seguir visible y tocable.
+  function syncStageSheets() {
+    const wrap = $('#stageWrap');
+    if (!wrap) return;
+    const bonesPanel = $('#bonesFabPanel');
+    wrap.classList.toggle('bones-panel-open', Boolean(bonesPanel && !bonesPanel.hidden));
+    wrap.classList.toggle('rig-panel-open', Boolean(rigPanelOpen));
+  }
+  // Al cambiar de clip el contexto del rig sí se reinicia: otra capa, otro
+  // fotograma y otro grafo. Plegar paneles nunca debe hacerlo.
+  function resetRigContext() {
+    rigTool = 'select';
+    rigConnectSourceId = '';
+    rigDrag = null;
+    if (gestureMode === 'rig') gestureMode = 'none';
+  }
+  function exitBonesModeForContext() {
+    if (!bonesMode) return;
+    bonesMode = false;
+    if (rigPanelOpen) {
+      rigPanelOpen = false;
+      rigInteractionEnabled = false;
+    }
+    boneDrag = null;
+    boneMoveMode = false;
+    if (gestureMode === 'bone' || gestureMode === 'rig') gestureMode = 'none';
+    const panel = $('#bonesFabPanel');
+    if (panel) panel.hidden = true;
+    syncWorkModeUI();
+    emitRigVisibility();
+  }
+  // Si el usuario pulsa Huesos desde la composición, abrimos el clip de
+  // animación activo en modo Fotogramas en lugar de rechazar la acción.
+  async function ensureEditableBonesClip() {
+    let clip = editableBonesClip();
+    if (clip) return clip;
+    const fallback = [activeClip(), ...clips].find((item) => isEditableClip(item));
+    if (!fallback) {
+      notify('Crea un clip de animación para usar Huesos');
+      return null;
+    }
+    if (isPlaying) stopPlayback();
+    await selectClip(fallback.id);
+    clip = editableBonesClip();
+    if (!clip) notify('No se pudo abrir el clip de animación para Huesos');
+    return clip;
+  }
+  async function setWorkMode(mode) {
     const wantBones = mode === 'bones';
     if (wantBones && !editableBonesClip()) {
-      notify('Abre un clip de animación en modo Fotogramas para usar Huesos');
-      return false;
+      const clip = await ensureEditableBonesClip();
+      if (!clip) return false;
     }
     if (bonesMode === wantBones) {
       syncWorkModeUI();
@@ -5174,7 +5235,7 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
       if (rigPanelOpen) setRigPanelOpen(false);
       boneDrag = null;
       boneMoveMode = false;
-      if (gestureMode === 'bone') gestureMode = 'none';
+      if (gestureMode === 'bone' || gestureMode === 'rig') gestureMode = 'none';
       const panel = $('#bonesFabPanel');
       if (panel) panel.hidden = true;
     }
@@ -5190,6 +5251,7 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
     panel.hidden = typeof force === 'boolean' ? !force : !panel.hidden;
     if (!panel.hidden && rigPanelOpen) setRigPanelOpen(false);
     if (!panel.hidden) renderBonesPanel();
+    syncStageSheets();
     syncWorkModeUI();
   }
   function addBoneAt(parent) {
@@ -5412,6 +5474,15 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
       moveBtn.classList.toggle('active', boneMoveMode);
       moveBtn.setAttribute('aria-pressed', String(boneMoveMode));
     }
+    const stateChip = $('#bonesPanelState');
+    if (stateChip) {
+      const selected = activeBone();
+      // El chip conserva y muestra la herramienta activa al plegar y abrir.
+      stateChip.textContent = `${boneMoveMode ? 'Mover' : 'Girar'} · ${selected ? selected.name : 'sin hueso'}`;
+      stateChip.title = boneMoveMode ? 'Herramienta activa: mover huesos' : 'Herramienta activa: girar huesos';
+    }
+    const fab = $('#bonesFab');
+    if (fab) fab.setAttribute('aria-expanded', String(Boolean(bonesMode && $('#bonesFabPanel') && !$('#bonesFabPanel').hidden)));
     const note = $('#bonesHierarchyNote');
     if (note) {
       const selected = activeBone();
@@ -5579,8 +5650,6 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
     }
     rigPanelOpen = Boolean(open && clip);
     rigInteractionEnabled = rigPanelOpen;
-    rigConnectSourceId = '';
-    rigTool = 'select';
     if (rigPanelOpen) {
       ensureClipRig(clip);
       const layers = getClipSublayers(clip);
@@ -5594,6 +5663,7 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
       rigDrag = null;
       if (gestureMode === 'rig') gestureMode = 'none';
     }
+    syncStageSheets();
     drawMain();
     emitRigVisibility();
     emitRigChange();
@@ -6103,7 +6173,7 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
     reader.readAsDataURL(file);
   });
   $('#stageWrap').addEventListener('pointerdown', (event) => {
-    if (isPlaying || event.target.closest('button,input,select,textarea,.point-rig-panel,canvas:not(#artCanvas)')) return;
+    if (isPlaying || event.target.closest('button,input,select,textarea,.point-rig-panel,#bonesFabPanel,#bonesFab,canvas:not(#artCanvas)')) return;
     const location = point(event);
     const insideCanvas = location.x >= 0 && location.y >= 0 && location.x < W && location.y < H;
     const editableLayer = timelineMode === 'frames' && isEditableClip(activeClip()) ? activeSublayer() : null;
@@ -6111,7 +6181,7 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
       notify(`${editableLayer.name} está bloqueada; desbloquéala para editar`);
       return;
     }
-    if (bonesMode && insideCanvas && !navigationMode) {
+    if (bonesMode && editableBonesClip() && insideCanvas && !navigationMode) {
       $('#stageWrap').setPointerCapture(event.pointerId);
       activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       if (rigInteractionEnabled) {
@@ -7942,6 +8012,96 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
     const file = await Filesystem.writeFile({ path: name, data, directory: Directory.Cache });
     await Share.share({ title: name, files: [file.uri], dialogTitle });
   }
+  // ---- Carpeta de exportación recordada -----------------------------------
+  let rememberedExportFolder = null;
+  let exportFolderPermission = 'unknown';
+  let activeExportFolder = null;
+  function exportFolderLabel(handle = rememberedExportFolder) {
+    return handle?.name?.trim() || (handle ? 'Carpeta elegida' : 'Descargas del navegador');
+  }
+  function syncExportFolderUI() {
+    const row = $('#exportFolderRow');
+    if (!row) return;
+    const supported = !Capacitor.isNativePlatform() && folderExportSupported();
+    row.hidden = !supported;
+    if (!supported) return;
+    const name = $('#exportFolderName');
+    const status = $('#exportFolderStatus');
+    const forget = $('#exportFolderForgetBtn');
+    const pick = $('#exportFolderPickBtn');
+    if (!name || !status || !forget || !pick) return;
+    if (rememberedExportFolder) {
+      name.textContent = exportFolderLabel();
+      status.textContent = exportFolderPermission === 'granted'
+        ? 'Se reutilizará sin volver a preguntar.'
+        : 'El navegador pedirá permiso la próxima vez que exportes.';
+      pick.textContent = 'Cambiar';
+      forget.hidden = false;
+    } else {
+      name.textContent = 'Descargas del navegador';
+      status.textContent = 'Elige una carpeta para reutilizarla en las próximas exportaciones.';
+      pick.textContent = 'Elegir carpeta';
+      forget.hidden = true;
+    }
+  }
+  async function loadExportFolder() {
+    if (Capacitor.isNativePlatform() || !folderExportSupported()) {
+      syncExportFolderUI();
+      return;
+    }
+    const handle = await getRememberedFolder().catch(() => null);
+    rememberedExportFolder = handle;
+    // Solo consulta: pedir permiso aquí rompería la regla de gesto del usuario.
+    exportFolderPermission = handle ? await queryFolderPermission(handle).catch(() => 'prompt') : 'unknown';
+    syncExportFolderUI();
+  }
+  async function pickExportFolder() {
+    if (!folderExportSupported()) {
+      notify('Este navegador no permite elegir carpeta; se usará la descarga');
+      return;
+    }
+    try {
+      const handle = await chooseExportFolder();
+      if (!handle) return;
+      rememberedExportFolder = handle;
+      exportFolderPermission = await requestFolderPermission(handle);
+      syncExportFolderUI();
+      notify(exportFolderPermission === 'granted'
+        ? `Carpeta recordada: ${exportFolderLabel(handle)}`
+        : 'Carpeta elegida; el navegador pedirá permiso al guardar');
+      // Si ya había una exportación esperando, continúa directamente en ella.
+      if (pendingMediaExport) await saveMediaExport('file');
+    } catch (error) {
+      console.warn('No se pudo elegir la carpeta de exportación', error);
+      notify('No se pudo usar esa carpeta; se guardará como descarga');
+    }
+  }
+  async function resolveExportFolder() {
+    if (Capacitor.isNativePlatform() || !folderExportSupported()) return null;
+    const handle = rememberedExportFolder || await reuseExportFolder().catch(() => null);
+    if (!handle) {
+      rememberedExportFolder = null;
+      exportFolderPermission = 'unknown';
+      syncExportFolderUI();
+      return null;
+    }
+    try {
+      // Dentro del gesto del usuario: el navegador puede pedir permiso aquí.
+      exportFolderPermission = await requestFolderPermission(handle);
+    } catch {
+      exportFolderPermission = 'denied';
+    }
+    if (exportFolderPermission === 'denied') {
+      await forgetExportFolder().catch(() => {});
+      rememberedExportFolder = null;
+      syncExportFolderUI();
+      notify('Permiso de carpeta denegado; se guardará como descarga');
+      return null;
+    }
+    rememberedExportFolder = handle;
+    syncExportFolderUI();
+    return exportFolderPermission === 'granted' ? handle : null;
+  }
   async function deliverExport(name, data, mimeType, destination = 'file') {
     const payload = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
     if (Capacitor.isNativePlatform()) {
@@ -7958,6 +8118,17 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
     }
     const blob = data instanceof Blob ? data : (typeof data === 'string' && data.startsWith('data:')
       ? await (await fetch(data)).blob() : new Blob([data], { type: mimeType }));
+    // Reutiliza la carpeta recordada sin abrir el selector otra vez.
+    if (destination === 'file' && activeExportFolder) {
+      try {
+        await writeFileToFolder(activeExportFolder, name, blob);
+        notify(`Guardado en ${exportFolderLabel(activeExportFolder)}/${name}`);
+        return;
+      } catch (error) {
+        console.warn('No se pudo escribir en la carpeta recordada; se descarga', error);
+        notify('La carpeta ya no está disponible; se guardó como descarga');
+      }
+    }
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -7969,6 +8140,7 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
   function openExportDestination(type) {
     pendingMediaExport = type;
     closeExportMenu();
+    syncExportFolderUI();
     $('#exportDestinationTitle').textContent = type === 'image' ? 'Guardar imagen' : 'Guardar vídeo';
     const mediaName = type === 'image' ? 'La imagen' : 'El vídeo';
     const destinationNote = Capacitor.isNativePlatform()
@@ -7984,8 +8156,13 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
     $('#exportDestinationModal').hidden = true;
     const type = pendingMediaExport;
     pendingMediaExport = '';
-    if (type === 'image') await exportPng(destination);
-    if (type === 'video') await exportMp4(destination);
+    activeExportFolder = destination === 'file' ? await resolveExportFolder() : null;
+    try {
+      if (type === 'image') await exportPng(destination);
+      if (type === 'video') await exportMp4(destination);
+    } finally {
+      activeExportFolder = null;
+    }
   }
   $('#closeExportDestination').addEventListener('click', () => { $('#exportDestinationModal').hidden = true; });
   $('#exportDestinationModal').addEventListener('click', (event) => {
@@ -7993,6 +8170,15 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
   });
   $('#saveAsFileBtn').addEventListener('click', () => saveMediaExport('file'));
   $('#saveToGalleryBtn').addEventListener('click', () => saveMediaExport('gallery'));
+  $('#exportFolderPickBtn')?.addEventListener('click', () => { pickExportFolder(); });
+  $('#exportFolderForgetBtn')?.addEventListener('click', async () => {
+    await forgetExportFolder().catch(() => {});
+    rememberedExportFolder = null;
+    exportFolderPermission = 'unknown';
+    syncExportFolderUI();
+    notify('Se volverá a usar la descarga del navegador');
+  });
+  loadExportFolder();
   function bytesToBase64(value) {
     const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
     let binary = '';
@@ -8050,11 +8236,16 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
     const audioTracks = [];
     try {
       setExportStatus(`Preparando ${totalFrames} fotogramas…`);
-      if (!await canEncodeVideo('avc')) throw new Error('Este dispositivo no admite codificación de vídeo H.264.');
+      // H.264 es el códec con más compatibilidad externa; VP9/AV1 dentro de
+      // MP4 cubren equipos donde el codificador H.264 no está disponible.
+      const videoCodec = await getFirstEncodableVideoCodec(['avc', 'vp9', 'av1'], {
+        width: W, height: H, frameRate: exportFps, quality: new Quality('medium'),
+      });
+      if (!videoCodec) throw new Error('Este dispositivo no admite codificación de vídeo MP4 (H.264, VP9 ni AV1).');
       const preparedAudio = await prepareAudioTracks(totalFrames);
       const videoCanvas = makeCanvas();
       const videoSource = new CanvasSource(videoCanvas, {
-        codec: 'avc', quality: new Quality('medium'), keyFrameInterval: 2,
+        codec: videoCodec, quality: new Quality('medium'), keyFrameInterval: 2,
       });
       output = new Output({ format: new Mp4OutputFormat(), target });
       output.addVideoTrack(videoSource, { name: projectName });
@@ -8088,12 +8279,18 @@ import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
       finalized = true;
       const buffer = target.buffer;
       if (!buffer) throw new Error('El MP4 quedó vacío.');
+      // Nunca entregamos un archivo .mp4 con otro contenido: comprobamos el
+      // contenedor y la duración real antes de guardarlo.
+      const probe = assertPlayableMp4(buffer, totalFrames, exportFps);
       const name = numberedExportName('mp4', 'animacion');
       await deliverExport(name, buffer, 'video/mp4', destination);
+      notify(videoCodec === 'avc'
+        ? `MP4 listo · ${totalFrames} fotogramas · ${probe.durationSeconds.toFixed(2)} s`
+        : `MP4 listo en ${videoCodec.toUpperCase()} · H.264 no disponible en este equipo`);
     } catch (error) {
       console.error('Error al exportar MP4:', error);
-      notify(error?.message?.includes('H.264')
-        ? 'Este dispositivo no permite exportar MP4 con H.264'
+      notify(error?.message?.includes('MP4') || error?.message?.includes('códec')
+        ? error.message
         : 'No se pudo generar el MP4. Revisa la compatibilidad del navegador.');
     } finally {
       if (output && !finalized) await output.cancel().catch(() => {});
