@@ -93,9 +93,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: apk-${{ github.sha }}
         run: |
+          VERSION=$(node -p "require('./package.json').version")
           gh release create "$TAG" \
-            "android/app/build/outputs/apk/debug/app-debug.apk#Cinnamon 0.7.0-beta.2 · debug universal" \
-            "android/app/build/outputs/apk/release/app-release.apk#Cinnamon 0.7.0-beta.2 · release universal" \
+            "android/app/build/outputs/apk/debug/app-debug.apk#Cinnamon $VERSION · debug universal" \
+            "android/app/build/outputs/apk/release/app-release.apk#Cinnamon $VERSION · release universal" \
             --title "APK de prueba · ${GITHUB_SHA::7}" \
             --notes "APK firmadas con la clave universal. Release y debug comparten huella, así que instalan encima de la versión anterior sin desinstalar. Compiladas desde ${GITHUB_REF_NAME} (${GITHUB_SHA})." \
             --prerelease
