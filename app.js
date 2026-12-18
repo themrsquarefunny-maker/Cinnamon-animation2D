@@ -8,8 +8,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let H = 720;
   const MAX_DRAWING_FRAMES = 2400;
   const MAX_TIMELINE_SECONDS = 200;
-  const BRUSH_STYLES = ['solid', 'storyboard', 'graphite', 'shading', 'calligraphy', 'crayon', 'airbrush', 'technical'];
-  const BETA_BRUSH_LABELS = { solid: 'Pincel', storyboard: 'Storyboard', graphite: 'Lápiz real', shading: 'Sombreado', calligraphy: 'Caligráfico', crayon: 'Cera', airbrush: 'Aerógrafo', technical: 'Técnico' };
+  const BRUSH_STYLES = ['solid', 'storyboard', 'graphite', 'shading', 'calligraphy', 'crayon', 'airbrush', 'technical',
+    'pencil', 'ink', 'watercolor', 'charcoal', 'marker', 'pixel'];
+  const BETA_BRUSH_LABELS = { solid: 'Pincel', storyboard: 'Storyboard', graphite: 'Lápiz real', shading: 'Sombreado', calligraphy: 'Caligráfico', crayon: 'Cera', airbrush: 'Aerógrafo', technical: 'Técnico', pencil: 'Lápiz', ink: 'Tinta', watercolor: 'Acuarela', charcoal: 'Carboncillo', marker: 'Marcador', pixel: 'Pixel art' };
   const STORAGE_KEY = 'lig-projects-v1';
   const LEGACY_KEY = 'lig-project';
   const $ = (selector) => document.querySelector(selector);
@@ -23,7 +24,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   const framesRow = $('#framesRow');
   const ruler = $('#frameRuler');
   const playhead = $('#playhead');
-  [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview].forEach((canvas) => {
+  const guideCanvas = $('#guideCanvas');
+  [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview, guideCanvas].forEach((canvas) => {
     canvas.width = W;
     canvas.height = H;
   });
@@ -34,10 +36,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   const sbctx = sublayerBelowCanvas.getContext('2d');
   const sactx = sublayerAboveCanvas.getContext('2d');
   const pctx = preview.getContext('2d');
+  const gctx = guideCanvas.getContext('2d');
   function setProjectCanvasSize(width, height) {
     W = Math.max(64, Math.min(4096, Math.round(Number(width) || 1280)));
     H = Math.max(64, Math.min(4096, Math.round(Number(height) || 720)));
-    [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview].forEach((canvas) => {
+    [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview, guideCanvas].forEach((canvas) => {
       canvas.width = W;
       canvas.height = H;
     });
@@ -65,6 +68,23 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let activeStretchBarFrame = null;
   let inlineStretchHistoryKey = '';
   let stretchGripDragState = null;
+  let lastGripDragEnd = 0;
+  // Regla guía: vive en su propio lienzo (#guideCanvas), nunca se pinta en el
+  // arte ni entra en la exportación; solo restringe los trazos al activarse.
+  const rulerGuide = {
+    active: false, visible: true, locked: false, type: 'line',
+    line: { x1: 0, y1: 0, x2: 0, y2: 0 },
+    circle: { cx: 0, cy: 0, r: 0 },
+  };
+  let guideDrag = null;
+  let bonesMode = false;
+  let activeBoneId = '';
+  let boneDrag = null;
+  let boneMoveMode = false;
+  // Modo Libre: clave seleccionada en la pista continua y su arrastre.
+  let freeSelectedFrame = null;
+  let freeKfDrag = null;
+  let freeKfEditHistory = false;
   let lastFrameTap = { index: -1, time: 0 };
   let lastClipTap = { id: '', time: 0 };
   let editingClipSettingsId = '';
@@ -315,9 +335,22 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const unit = timelineUnit();
     const pad = timelinePad();
     const safeCursor = Math.max(0, Number(cursor) || 0);
-    playhead.style.left = mode === 'clips'
+    const freeActive = mode === 'frames' && layerIsFreeLayer(activeSublayer(activeClip()));
+    // En Modo Libre no hay celdas: el cabezal marca el tiempo exacto (sin
+    // el medio fotograma que centra las celdas tradicionales).
+    playhead.style.left = mode === 'clips' || freeActive
       ? `${pad + safeCursor * unit}px`
       : `${pad + safeCursor * unit + unit / 2}px`;
+  }
+  // Cursor del cabezal en el editor de fotogramas: tiempo real (suma de
+  // exposiciones) y nunca el índice crudo; si no, al estirar un fotograma el
+  // cabezal se desalineaba de la regla y de la celda seleccionada.
+  function framesPlayheadCursor() {
+    if (isPlaying) return framePlaybackCursor;
+    const clip = activeClip();
+    const layer = timelineMode === 'frames' && isEditableClip(clip) ? activeSublayer(clip) : null;
+    if (layerIsFreeLayer(layer)) return framePlaybackCursor;
+    return layer ? sublayerFrameStartTime(clip, layer, current) : current;
   }
   function normalizeFps(value, fallback = 12) {
     const numeric = Number(value);
@@ -479,9 +512,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
     const durations = layer ? getSublayerDurations(clip, layer) : frames.map(() => 1);
     frames.splice(index, 0, canvas);
+    frameTextBases.splice(index, 0, null);
     durations.splice(index, 0, Math.max(1, Math.min(120, Math.round(exposure))));
     if (layer) {
-      setSublayerFrames(clip, layer, frames.map(frameData));
+      layer.texts = activeLayerTexts(layer).map((entry) => ({
+        ...entry, frame: entry.frame >= index ? entry.frame + 1 : entry.frame,
+      }));
+      setSublayerFrames(clip, layer, serializeFrames());
       setSublayerDurations(clip, layer, durations);
       layer.keyframes = (layer.keyframes || []).map((keyframe) => ({
         ...keyframe, frame: keyframe.frame >= index ? keyframe.frame + 1 : keyframe.frame,
@@ -495,13 +532,18 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
     const durations = layer ? getSublayerDurations(clip, layer) : frames.map(() => 1);
     frames.splice(index, 1);
+    frameTextBases.splice(index, 1);
     durations.splice(index, 1);
     if (layer) {
       if (!frames.length) {
         frames.push(blankFrame());
+        frameTextBases.push(null);
         durations.push(1);
       }
-      setSublayerFrames(clip, layer, frames.map(frameData));
+      layer.texts = activeLayerTexts(layer)
+        .filter((entry) => entry.frame !== index)
+        .map((entry) => ({ ...entry, frame: entry.frame > index ? entry.frame - 1 : entry.frame }));
+      setSublayerFrames(clip, layer, serializeFrames());
       setSublayerDurations(clip, layer, durations);
       layer.keyframes = (layer.keyframes || []).filter((keyframe) => keyframe.frame !== index)
         .map((keyframe) => ({ ...keyframe, frame: keyframe.frame > index ? keyframe.frame - 1 : keyframe.frame }));
@@ -553,6 +595,28 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   function keyframeDraftIdentity(clip = activeClip(), layer = activeSublayer(clip), frame = current) {
     return clip && layer ? `${clip.id}:${layer.id}:${frame}` : '';
   }
+  // Capas en Modo Libre: keyframes en posiciones de tiempo fraccionarias y
+  // línea de tiempo continua. Cada capa guarda su propio modo.
+  function layerIsFreeLayer(layer) {
+    return Boolean(layer && layer.animationMode === 'free');
+  }
+  function layerEvalFrame(layer) {
+    return layerIsFreeLayer(layer) ? Math.round(framePlaybackCursor * 1000) / 1000 : current;
+  }
+  function keyframeAtFrame(layer, frame) {
+    const list = Array.isArray(layer?.keyframes) ? layer.keyframes : [];
+    if (layerIsFreeLayer(layer)) {
+      return list.find((keyframe) => Math.abs((Number(keyframe.frame) || 0) - frame) <= 0.001) || null;
+    }
+    return list.find((keyframe) => keyframe.frame === frame) || null;
+  }
+  function applyKeyframeEase(progress, ease) {
+    const t = Math.max(0, Math.min(1, progress));
+    if (ease === 'easeIn') return t * t;
+    if (ease === 'easeOut') return 1 - (1 - t) * (1 - t);
+    if (ease === 'easeInOut') return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    return t;
+  }
   function interpolateKeyframes(keyframes, frame) {
     const ordered = Array.isArray(keyframes) ? keyframes.slice().sort((a, b) => a.frame - b.frame) : [];
     if (!ordered.length) return defaultLayerTransform();
@@ -562,7 +626,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (!after || before.frame === after.frame) return normalizedTransform(before);
     const left = normalizedTransform(before);
     const right = normalizedTransform(after);
-    const progress = (frame - before.frame) / (after.frame - before.frame);
+    const progress = applyKeyframeEase((frame - before.frame) / (after.frame - before.frame), before.ease);
     let rotationDelta = right.rotation - left.rotation;
     if (rotationDelta > 180) rotationDelta -= 360;
     if (rotationDelta < -180) rotationDelta += 360;
@@ -634,8 +698,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const clip = activeClip();
     const layer = activeSublayer(clip);
     if (!clip || !layer) return defaultLayerTransform();
-    const identity = keyframeDraftIdentity(clip, layer, current);
-    return keyframeDraftKey === identity && keyframeDraft ? normalizedTransform(keyframeDraft) : transformAtFrame(layer, current);
+    const evalFrame = layerIsFreeLayer(layer) ? framePlaybackCursor : current;
+    const identity = keyframeDraftIdentity(clip, layer, evalFrame);
+    return keyframeDraftKey === identity && keyframeDraft ? normalizedTransform(keyframeDraft) : transformAtFrame(layer, evalFrame);
   }
   function motionTransformForLayer(clip, layer, globalFrame, excludeMotionId = '') {
     const targetKey = `${clip.id}:${layer.id}`;
@@ -652,7 +717,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const clip = activeClip();
     const layer = activeSublayer(clip);
     if (!clip || !layer) return defaultLayerTransform();
-    const globalFrame = (Number(clip.start) || 0) + sublayerFrameStartTime(clip, layer, current);
+    const localFrame = layerIsFreeLayer(layer) ? framePlaybackCursor : sublayerFrameStartTime(clip, layer, current);
+    const globalFrame = (Number(clip.start) || 0) + localFrame;
     return composeTransforms(currentLayerTransform(), motionTransformForLayer(clip, layer, globalFrame));
   }
   function drawTransformedImage(context, image, transform, alpha = 1) {
@@ -674,7 +740,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const imageData = layerFrames[localFrame];
     const image = mediaImage(imageData);
     if (!image?.complete || !image.naturalWidth) return;
-    const layerTransform = transformAtFrame(layer, localFrame);
+    const layerTransform = transformAtFrame(layer, layerIsFreeLayer(layer) ? localTime : localFrame);
     const motionTransform = motionTransformForLayer(clip, layer, frameNumber);
     drawTransformedImage(context, image, composeTransforms(layerTransform, motionTransform), parentOpacity * (Number(layer.opacity) || 0));
   }
@@ -690,11 +756,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     return timelineMode === 'frames' && activeClip()?.type === 'reference' ? activeSublayerId : '';
   }
   function mediaImage(data) {
-    if (!data) return null;
-    if (mediaImageCache.has(data)) {
-      const cached = mediaImageCache.get(data);
-      mediaImageCache.delete(data);
-      mediaImageCache.set(data, cached);
+    // Los fotogramas con texto editable se guardan como { image, … }.
+    const source = typeof data === 'object' && data !== null ? data.image : data;
+    if (!source || typeof source !== 'string') return null;
+    if (mediaImageCache.has(source)) {
+      const cached = mediaImageCache.get(source);
+      mediaImageCache.delete(source);
+      mediaImageCache.set(source, cached);
       return cached;
     }
     if (mediaImageCache.size >= MEDIA_CACHE_LIMIT) {
@@ -702,13 +770,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (oldestKey !== undefined) mediaImageCache.delete(oldestKey);
     }
     const image = new Image();
-    mediaImageCache.set(data, image);
+    mediaImageCache.set(source, image);
     image.onload = () => {
       if (drawing) return;
       if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
       else drawMain();
     };
-    image.src = data;
+    image.src = source;
     return image;
   }
   function videoElementFor(clip) {
@@ -890,7 +958,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const clip = activeClip();
     const layer = activeSublayer(clip);
     if (!isEditableClip(clip) || !layer || !frames.length) return;
-    setSublayerFrames(clip, layer, frames.map(frameData));
+    setSublayerFrames(clip, layer, serializeFrames());
     layer.current = current;
     clip.current = current;
     clip.duration = Math.max(Number(clip.duration) || 0, clipTimelineDuration(clip));
@@ -920,16 +988,23 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const editable = timelineMode === 'frames' && isEditableClip(clip);
     const isMotion = timelineMode === 'clips' && clip?.type === 'motion';
     $('#sublayersBtn').hidden = !editable;
+    const alphaLockButton = $('#alphaLockBtn');
+    if (alphaLockButton) {
+      alphaLockButton.hidden = !editable;
+      alphaLockButton.setAttribute('aria-pressed', String(Boolean(activeAlphaLock())));
+    }
     $('#editClipFramesBtn').hidden = !(timelineMode === 'clips' && isEditableClip(clip));
     $('#keyframeBtn').hidden = false;
     $('#stretchFrameBtn').hidden = !editable;
     $('#stretchFrameBtn').classList.toggle('selected', activeStretchBarFrame !== null || (selectedStretchFrames.size > 0 && selectedStretchFrames.has(current)));
     if (editable) {
       const layer = activeSublayer();
-      const hasKeyframe = Boolean(layer?.keyframes?.some((keyframe) => keyframe.frame === current));
+      const hasKeyframe = Boolean(keyframeAtFrame(layer, layerEvalFrame(layer)));
       $('#keyframeBtn').classList.toggle('selected', hasKeyframe);
       $('#keyframeBtn').textContent = hasKeyframe ? '◆' : '◇';
-      $('#keyframeBtn').title = hasKeyframe ? 'Quitar/editar fotograma clave' : 'Agregar fotograma clave';
+      $('#keyframeBtn').title = hasKeyframe
+        ? (layerIsFreeLayer(layer) ? 'Quitar la clave en el cursor' : 'Quitar/editar fotograma clave')
+        : (layerIsFreeLayer(layer) ? 'Agregar clave en el cursor (tiempo libre)' : 'Agregar fotograma clave');
     } else if (isMotion) {
       const localFrame = globalPlaybackFrame - (Number(clip.start) || 0);
       const inRange = localFrame >= 0 && localFrame < motionClipDurationFrames(clip);
@@ -944,13 +1019,110 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     }
     updateTimelineSubbars();
   }
+  function syncFreeKeyframeBar() {
+    const bar = $('#freeKeyframeBar');
+    if (!bar) return;
+    const clip = activeClip();
+    const layer = timelineMode === 'frames' && isEditableClip(clip) ? activeSublayer(clip) : null;
+    const show = layerIsFreeLayer(layer) && !isPlaying;
+    bar.hidden = !show;
+    if (!show) return;
+    const selected = freeSelectedFrame !== null ? keyframeAtFrame(layer, freeSelectedFrame) : null;
+    const value = selected ? normalizedTransform(selected) : transformAtFrame(layer, framePlaybackCursor);
+    $('#freeKfTime').textContent = `${(framePlaybackCursor / fps).toFixed(2)}s`;
+    $('#freeKfX').value = String(Math.round(value.x));
+    $('#freeKfY').value = String(Math.round(value.y));
+    $('#freeKfScale').value = String(Math.round(value.scale * 100));
+    $('#freeKfRotation').value = String(Math.round(value.rotation));
+    $('#freeKfOpacity').value = String(Math.round(value.opacity * 100));
+    $('#freeKfXVal').textContent = `${Math.round(value.x)}`;
+    $('#freeKfYVal').textContent = `${Math.round(value.y)}`;
+    $('#freeKfScaleVal').textContent = `${Math.round(value.scale * 100)}%`;
+    $('#freeKfRotationVal').textContent = `${Math.round(value.rotation)}°`;
+    $('#freeKfOpacityVal').textContent = `${Math.round(value.opacity * 100)}%`;
+    ['#freeKfX', '#freeKfY', '#freeKfScale', '#freeKfRotation', '#freeKfOpacity'].forEach((id) => {
+      $(id).disabled = !selected;
+    });
+    const ease = $('#freeKfEase');
+    ease.disabled = !selected;
+    ease.value = selected?.ease || 'linear';
+    $('#freeKfDelete').disabled = !selected;
+    $('#freeKfStatus').textContent = selected
+      ? `Clave seleccionada · ${(freeSelectedFrame / fps).toFixed(2)}s`
+      : 'Toca una clave de la línea para editarla';
+  }
+  function updateSelectedFreeKeyframe() {
+    const layer = activeSublayer();
+    const keyframe = freeSelectedFrame !== null ? keyframeAtFrame(layer, freeSelectedFrame) : null;
+    if (!keyframe) return;
+    if (!freeKfEditHistory) {
+      pushHistory();
+      freeKfEditHistory = true;
+    }
+    Object.assign(keyframe, normalizedTransform({
+      x: Number($('#freeKfX').value),
+      y: Number($('#freeKfY').value),
+      scale: Number($('#freeKfScale').value) / 100,
+      rotation: Number($('#freeKfRotation').value),
+      opacity: Number($('#freeKfOpacity').value) / 100,
+    }));
+    // La clave se edita directamente: se descarta el borrador para que la
+    // interpolación lea el valor real en el siguiente dibujado.
+    keyframeDraft = null;
+    keyframeDraftKey = '';
+    drawMain();
+  }
+  ['#freeKfX', '#freeKfY', '#freeKfScale', '#freeKfRotation', '#freeKfOpacity'].forEach((id) => {
+    $(id).addEventListener('input', updateSelectedFreeKeyframe);
+    $(id).addEventListener('change', () => {
+      updateSelectedFreeKeyframe();
+      if (freeKfEditHistory) {
+        freeKfEditHistory = false;
+        persist();
+        syncFreeKeyframeBar();
+      }
+    });
+  });
+  $('#freeKfEase').addEventListener('change', () => {
+    const layer = activeSublayer();
+    const keyframe = freeSelectedFrame !== null ? keyframeAtFrame(layer, freeSelectedFrame) : null;
+    if (!keyframe) return;
+    pushHistory();
+    keyframe.ease = $('#freeKfEase').value;
+    keyframeDraft = null;
+    keyframeDraftKey = '';
+    drawMain();
+    persist();
+    notify('Suavizado aplicado al tramo que sale de la clave');
+  });
+  $('#freeKfAdd').addEventListener('click', () => {
+    const layer = activeSublayer();
+    if (!layerIsFreeLayer(layer)) return;
+    freeSelectedFrame = layerEvalFrame(layer);
+    saveCurrentKeyframe();
+  });
+  $('#freeKfDelete').addEventListener('click', () => {
+    const layer = activeSublayer();
+    if (!layerIsFreeLayer(layer) || freeSelectedFrame === null) return;
+    const keyframe = keyframeAtFrame(layer, freeSelectedFrame);
+    if (!keyframe) return;
+    const previousCursor = framePlaybackCursor;
+    framePlaybackCursor = keyframe.frame;
+    deleteCurrentKeyframe();
+    framePlaybackCursor = previousCursor;
+    freeSelectedFrame = null;
+    syncFrameData();
+    persist();
+  });
   function updateTimelineSubbars() {
     const clip = activeClip();
     const showMotionBar = timelineMode === 'clips' && clip?.type === 'motion' && !isPlaying;
     const showStretchBar = timelineMode === 'frames' && isEditableClip(clip) && activeStretchBarFrame !== null && !isPlaying;
     $('#motionKeyframeBar').hidden = !showMotionBar;
     $('#inlineStretchBar').hidden = !showStretchBar;
-    $('#timeline').classList.toggle('has-subbar', showMotionBar || showStretchBar);
+    syncFreeKeyframeBar();
+    const showFreeBar = !$('#freeKeyframeBar').hidden;
+    $('#timeline').classList.toggle('has-subbar', showMotionBar || showStretchBar || showFreeBar);
     if (showMotionBar) renderMotionKeyframeBar(clip);
     if (showStretchBar) renderInlineStretchBar();
   }
@@ -1051,7 +1223,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     project.height = H;
     project.fps = fps;
     project.current = Number(lastAnimation?.current) || 0;
-    project.frames = lastAnimation?.frames || (frames.length ? frames.map(frameData) : []);
+    project.frames = lastAnimation?.frames || (frames.length ? serializeFrames() : []);
     project.clips = clips.map(cloneClipRecord);
     project.activeClipId = activeClipId;
     project.activeSublayerId = activeSublayerId;
@@ -1241,7 +1413,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         layers.slice(activeIndex + 1).forEach((layer) => drawSublayerFrame(sactx, clip, layer, editorGlobalTime));
       }
       if (editingLayer.visible && frames[current]) ctx.drawImage(frames[current], 0, 0);
-      const layerTransform = isPlaying ? transformAtFrame(editingLayer, current) : currentLayerTransform();
+      const layerTransform = isPlaying && !layerIsFreeLayer(editingLayer)
+        ? transformAtFrame(editingLayer, current)
+        : currentLayerTransform();
       const motionTransform = motionTransformForLayer(clip, editingLayer, editorGlobalTime);
       const transform = composeTransforms(layerTransform, motionTransform);
       const groupOpacity = clip.type === 'reference' ? Math.max(0, Math.min(1, Number(clip.opacity) || 0.26)) : 1;
@@ -1261,6 +1435,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     }
     drawOnion();
     drawFrameTransformOverlay();
+    drawRulerGuide();
+    drawBones();
     updateBrushPreview();
   }
 
@@ -1299,6 +1475,198 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     }
   }
 
+  // ---- Regla guía (guías de dibujo) ---------------------------------------
+  function drawRulerGuide() {
+    if (!gctx) return;
+    gctx.clearRect(0, 0, W, H);
+    if (!rulerGuide.active || !rulerGuide.visible) return;
+    gctx.save();
+    const accent = rulerGuide.locked ? '#9d9fb2' : '#f4775d';
+    if (rulerGuide.type === 'line') {
+      const { x1, y1, x2, y2 } = rulerGuide.line;
+      gctx.lineCap = 'round';
+      gctx.setLineDash([11, 8]);
+      gctx.strokeStyle = 'rgba(9, 10, 13, 0.9)';
+      gctx.lineWidth = 6;
+      gctx.beginPath();
+      gctx.moveTo(x1, y1);
+      gctx.lineTo(x2, y2);
+      gctx.stroke();
+      gctx.strokeStyle = accent;
+      gctx.lineWidth = 2.5;
+      gctx.beginPath();
+      gctx.moveTo(x1, y1);
+      gctx.lineTo(x2, y2);
+      gctx.stroke();
+      gctx.setLineDash([]);
+      if (!rulerGuide.locked) {
+        [{ x: x1, y: y1 }, { x: x2, y: y2 }].forEach((handle) => {
+          gctx.beginPath();
+          gctx.arc(handle.x, handle.y, 9, 0, Math.PI * 2);
+          gctx.fillStyle = '#17181d';
+          gctx.fill();
+          gctx.lineWidth = 2.5;
+          gctx.strokeStyle = accent;
+          gctx.stroke();
+        });
+        // Agarre central: mover la regla sin capturar los trazos que la siguen.
+        gctx.beginPath();
+        gctx.arc((x1 + x2) / 2, (y1 + y2) / 2, 8, 0, Math.PI * 2);
+        gctx.fillStyle = accent;
+        gctx.fill();
+        gctx.lineWidth = 2.5;
+        gctx.strokeStyle = '#17181d';
+        gctx.stroke();
+      }
+    } else {
+      const { cx, cy, r } = rulerGuide.circle;
+      gctx.lineCap = 'round';
+      gctx.setLineDash([11, 8]);
+      gctx.strokeStyle = 'rgba(9, 10, 13, 0.9)';
+      gctx.lineWidth = 6;
+      gctx.beginPath();
+      gctx.arc(cx, cy, Math.max(1, r), 0, Math.PI * 2);
+      gctx.stroke();
+      gctx.strokeStyle = accent;
+      gctx.lineWidth = 2.5;
+      gctx.beginPath();
+      gctx.arc(cx, cy, Math.max(1, r), 0, Math.PI * 2);
+      gctx.stroke();
+      gctx.setLineDash([]);
+      gctx.beginPath();
+      gctx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+      gctx.fillStyle = accent;
+      gctx.fill();
+      if (!rulerGuide.locked) {
+        gctx.beginPath();
+        gctx.arc(cx + Math.max(1, r), cy, 9, 0, Math.PI * 2);
+        gctx.fillStyle = '#17181d';
+        gctx.fill();
+        gctx.lineWidth = 2.5;
+        gctx.strokeStyle = accent;
+        gctx.stroke();
+      }
+    }
+    gctx.restore();
+  }
+  function guideSnapsStrokes() {
+    return Boolean(rulerGuide.active && rulerGuide.visible && !navigationMode);
+  }
+  function snapPointToGuide(value) {
+    if (!guideSnapsStrokes() || !value) return value;
+    if (rulerGuide.type === 'line') {
+      const { x1, y1, x2, y2 } = rulerGuide.line;
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len2 = dx * dx + dy * dy;
+      if (len2 < 1) return value;
+      const t = ((value.x - x1) * dx + (value.y - y1) * dy) / len2;
+      return { x: x1 + dx * t, y: y1 + dy * t };
+    }
+    const { cx, cy, r } = rulerGuide.circle;
+    const vx = value.x - cx;
+    const vy = value.y - cy;
+    const len = Math.hypot(vx, vy);
+    if (len < 0.0001 || r <= 0) return value;
+    return { x: cx + (vx / len) * r, y: cy + (vy / len) * r };
+  }
+  function guideShouldSnapTool() {
+    return guideSnapsStrokes() && (tool === 'brush' || tool === 'eraser' || tool === 'smudge'
+      || (tool === 'shape' && shapeType === 'line'));
+  }
+  function hitTestRulerGuide(value) {
+    if (!rulerGuide.active || !rulerGuide.visible || rulerGuide.locked) return null;
+    const threshold = 15;
+    if (rulerGuide.type === 'line') {
+      const { x1, y1, x2, y2 } = rulerGuide.line;
+      if (Math.hypot(value.x - x1, value.y - y1) <= threshold) return 'p1';
+      if (Math.hypot(value.x - x2, value.y - y2) <= threshold) return 'p2';
+      // El cuerpo de la línea no captura arrastres: solo el agarre central,
+      // para que empezar un trazo sobre la regla la siga (snap) en vez de
+      // moverla.
+      if (Math.hypot(value.x - (x1 + x2) / 2, value.y - (y1 + y2) / 2) <= threshold + 3) return 'move';
+      return null;
+    }
+    const { cx, cy, r } = rulerGuide.circle;
+    const distance = Math.hypot(value.x - cx, value.y - cy);
+    if (r > 40 && distance <= 14) return 'center';
+    // Solo el tirador del borde (no toda la circunferencia) captura el
+    // arrastre: así un trazo que empieza sobre el círculo se dibuja (y se
+    // ajusta) en lugar de mover la regla.
+    if (Math.hypot(value.x - (cx + r), value.y - cy) <= 16) return 'edge';
+    return null;
+  }
+  function updateRulerGuideDrag(value) {
+    if (!guideDrag) return;
+    const dx = value.x - guideDrag.startX;
+    const dy = value.y - guideDrag.startY;
+    if (guideDrag.mode === 'move') {
+      if (rulerGuide.type === 'line') {
+        rulerGuide.line = {
+          x1: guideDrag.line.x1 + dx, y1: guideDrag.line.y1 + dy,
+          x2: guideDrag.line.x2 + dx, y2: guideDrag.line.y2 + dy,
+        };
+      } else {
+        rulerGuide.circle = {
+          cx: guideDrag.circle.cx + dx, cy: guideDrag.circle.cy + dy, r: guideDrag.circle.r,
+        };
+      }
+    } else if (guideDrag.mode === 'p1') {
+      rulerGuide.line.x1 = value.x;
+      rulerGuide.line.y1 = value.y;
+    } else if (guideDrag.mode === 'p2') {
+      rulerGuide.line.x2 = value.x;
+      rulerGuide.line.y2 = value.y;
+    } else if (guideDrag.mode === 'center') {
+      rulerGuide.circle.cx = value.x;
+      rulerGuide.circle.cy = value.y;
+    } else if (guideDrag.mode === 'edge') {
+      rulerGuide.circle.r = Math.max(24, Math.hypot(value.x - rulerGuide.circle.cx, value.y - rulerGuide.circle.cy));
+    }
+    drawRulerGuide();
+  }
+  function syncRulerGuideUI() {
+    const toggle = $('#rulerToggle');
+    if (toggle) {
+      toggle.classList.toggle('active', rulerGuide.active);
+      toggle.setAttribute('aria-pressed', String(rulerGuide.active));
+    }
+    const bar = $('#rulerBar');
+    if (bar) bar.hidden = !rulerGuide.active;
+    const typeBtn = $('#rulerTypeBtn');
+    if (typeBtn) typeBtn.textContent = rulerGuide.type === 'line' ? '╱ Línea' : '○ Círculo';
+    const lockBtn = $('#rulerLockBtn');
+    if (lockBtn) {
+      lockBtn.setAttribute('aria-pressed', String(rulerGuide.locked));
+      lockBtn.textContent = rulerGuide.locked ? 'Bloqueada' : 'Bloquear';
+    }
+    const visibleBtn = $('#rulerVisibleBtn');
+    if (visibleBtn) {
+      visibleBtn.setAttribute('aria-pressed', String(!rulerGuide.visible));
+      visibleBtn.textContent = rulerGuide.visible ? 'Ocultar' : 'Mostrar';
+    }
+  }
+  function defaultRulerGuide(type) {
+    if (type === 'circle') {
+      rulerGuide.circle = { cx: W / 2, cy: H / 2, r: Math.max(40, Math.min(W, H) * 0.3) };
+    } else {
+      rulerGuide.line = { x1: W * 0.12, y1: H / 2, x2: W * 0.88, y2: H / 2 };
+    }
+  }
+  function setRulerGuideActive(active) {
+    rulerGuide.active = active;
+    if (active) defaultRulerGuide(rulerGuide.type);
+    guideDrag = null;
+    drawRulerGuide();
+    syncRulerGuideUI();
+    notify(active
+      ? (rulerGuide.type === 'line' ? 'Regla activa · el trazo se ajusta a la línea' : 'Regla circular activa · el trazo se ajusta al círculo')
+      : 'Regla desactivada');
+  }
+  function toggleRulerGuide() {
+    setRulerGuideActive(!rulerGuide.active);
+  }
+
   function cloneSingleCanvas(source) {
     const clone = makeCanvas();
     if (source) clone.getContext('2d').drawImage(source, 0, 0);
@@ -1331,6 +1699,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       frameDurations: layer ? getSublayerDurations(clip, layer) : null,
       frameDurationSeconds: layer ? getSublayerDurationSeconds(clip, layer) : null,
       keyframes: layer ? (layer.keyframes || []).map((keyframe) => ({ ...keyframe })) : null,
+      animationMode: layer ? (layer.animationMode || 'frames') : null,
+      texts: layer ? (layer.texts || []).map((entry) => ({ ...entry })) : null,
+      frameBases: frameTextBases.map((base) => (base ? cloneSingleCanvas(base) : null)),
+      bones: isEditableClip(clip) && Array.isArray(clip?.bones) ? clip.bones.map((bone) => ({ ...bone })) : null,
+      bind: layer ? (layer.bind ? { ...layer.bind } : null) : null,
       motionKeyframes: clip?.type === 'motion' ? (clip.keyframes || []).map((keyframe) => ({ ...keyframe })) : null,
       motionTargets: clip?.type === 'motion' ? (clip.targets || []).map((target) => ({ ...target })) : null,
       clipDuration: clip?.duration,
@@ -1568,7 +1941,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       $('#durationLabel').textContent = formatTimelineSeconds(length);
       $('#frameStatus').textContent = `${formatTimelineSeconds(globalPlaybackFrame)} / ${formatTimelineSeconds(length)} · ${clips.length} clips`;
     }
-    const cursor = timelineMode === 'clips' ? globalPlaybackFrame : (isPlaying ? framePlaybackCursor : current);
+    const cursor = timelineMode === 'clips' ? globalPlaybackFrame : framesPlayheadCursor();
     setPlayheadPosition(cursor, timelineMode);
     if (timelineMode === 'clips') updateTimelineTimeInput(cursor);
     syncClipHeader();
@@ -1587,8 +1960,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       activeSublayerId = target.activeSublayerId || target.baseSublayerId || '';
       const layer = activeSublayer(target);
       const savedFrames = getSublayerFrames(target, layer);
-      const restored = await Promise.all(savedFrames.map(restoreData));
-      frames = restored.length ? restored : [blankFrame()];
+      frames = await restoreFrameList(savedFrames);
+      composeLayerTexts(layer);
       current = Math.max(0, Math.min(Number(layer.current ?? target.current) || 0, frames.length - 1));
       syncFramePlaybackPosition();
       if (options.stayInClipMode) {
@@ -1791,9 +2164,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   function getKeyframeDraft() {
     const clip = activeClip();
     const layer = activeSublayer(clip);
-    const identity = keyframeDraftIdentity(clip, layer, current);
+    const evalFrame = layerIsFreeLayer(layer) ? framePlaybackCursor : current;
+    const identity = keyframeDraftIdentity(clip, layer, evalFrame);
     if (identity && keyframeDraftKey !== identity) {
-      keyframeDraft = transformAtFrame(layer, current);
+      keyframeDraft = transformAtFrame(layer, evalFrame);
       keyframeDraftKey = identity;
     }
     return keyframeDraft ? normalizedTransform(keyframeDraft) : defaultLayerTransform();
@@ -1802,11 +2176,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const clip = activeClip();
     const editable = isEditableClip(clip);
     const panel = $('#keyframeEditor');
-    panel.hidden = !editable;
+    const editorLayer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    // En Modo Libre la barra de la línea de tiempo es el editor de claves.
+    panel.hidden = !editable || layerIsFreeLayer(editorLayer);
     if (panel.hidden) return;
     const layer = activeSublayer(clip);
     const value = getKeyframeDraft();
-    const hasKeyframe = Boolean(layer.keyframes?.some((keyframe) => keyframe.frame === current));
+    const hasKeyframe = Boolean(keyframeAtFrame(layer, layerEvalFrame(layer)));
     $('#keyframeX').value = String(Math.round(value.x));
     $('#keyframeY').value = String(Math.round(value.y));
     $('#keyframeScale').value = String(Math.round(value.scale * 100));
@@ -1841,7 +2217,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       title.textContent = layer.name;
       const details = document.createElement('small');
       const frameCount = getSublayerFrames(clip, layer).length;
-      details.textContent = `${frameCount} ${frameCount === 1 ? 'fotograma' : 'fotogramas'} · ${order === clip.sublayers.length - 1 ? 'arriba' : `orden ${order + 1}`}${layer.id === clip.baseSublayerId ? ' · base' : ''}`;
+      details.textContent = `${frameCount} ${frameCount === 1 ? 'fotograma' : 'fotogramas'} · ${order === clip.sublayers.length - 1 ? 'arriba' : `orden ${order + 1}`}${layer.id === clip.baseSublayerId ? ' · base' : ''}${layer.kind === 'text' ? ' · texto' : ''}`;
       select.append(title, details);
       const actions = document.createElement('span');
       actions.className = 'sublayer-actions';
@@ -1883,10 +2259,59 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       opacityRange.dataset.sublayerOpacity = layer.id;
       opacityRange.setAttribute('aria-label', `Opacidad de ${layer.name}`);
       opacityControl.append(opacityLabel, opacityRange, opacityValue);
-      card.append(select, actions, opacityControl);
+      card.append(select, actions);
+      if (layer.kind === 'text') {
+        // Selector de modo por capa de texto: cada capa conserva su elección.
+        const modeRow = document.createElement('div');
+        modeRow.className = 'sublayer-mode-switch';
+        modeRow.setAttribute('role', 'group');
+        modeRow.setAttribute('aria-label', `Modo de animación de ${layer.name}`);
+        [['frames', 'Frame by Frame'], ['free', 'Modo Libre']].forEach(([mode, label]) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.dataset.sublayerAction = 'setMode';
+          button.dataset.sublayerId = layer.id;
+          button.dataset.layerMode = mode;
+          button.textContent = label;
+          const isActive = (layer.animationMode || 'frames') === mode;
+          button.classList.toggle('active', isActive);
+          button.setAttribute('aria-pressed', String(isActive));
+          modeRow.appendChild(button);
+        });
+        card.append(modeRow);
+      }
+      card.append(opacityControl);
       list.appendChild(card);
     });
     renderKeyframeEditor();
+  }
+  function addTextLayer() {
+    const clip = activeClip();
+    if (!isEditableClip(clip)) return notify('Abre un clip de animación o referencia');
+    saveActiveClipFrames();
+    resetFrameEditorContext();
+    const layers = getClipSublayers(clip);
+    const textCount = layers.filter((layer) => layer.kind === 'text').length;
+    const blankStored = frameData(blankFrame());
+    const layer = makeSublayer(`Texto ${textCount + 1}`, [blankStored], undefined, clip.type);
+    layer.kind = 'text';
+    layer.animationMode = 'frames';
+    layers.push(layer);
+    clip.activeSublayerId = layer.id;
+    activeSublayerId = layer.id;
+    frames = [blankFrame()];
+    current = 0;
+    layer.current = 0;
+    syncFramePlaybackPosition();
+    keyframeDraft = null;
+    keyframeDraftKey = '';
+    freeSelectedFrame = null;
+    drawMain();
+    syncFrameData();
+    renderClips();
+    renderSublayers();
+    persist();
+    notify('Capa de texto creada: elige Texto y toca el lienzo para escribir');
   }
   async function loadSublayer(clip, layer) {
     if (!clip || !layer) return;
@@ -1895,6 +2320,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     clip.activeSublayerId = layer.id;
     keyframeDraft = null;
     keyframeDraftKey = '';
+    freeSelectedFrame = null;
     const restored = await Promise.all(getSublayerFrames(clip, layer).map(restoreData));
     frames = restored.length ? restored : [blankFrame()];
     current = Math.max(0, Math.min(Number(layer.current ?? clip.current) || 0, frames.length - 1));
@@ -1920,7 +2346,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     saveActiveClipFrames();
     resetFrameEditorContext();
     const layers = getClipSublayers(clip);
-    const count = Math.max(1, Math.min(240, Number(clip.duration) || frames.length || 1));
+    // La capa nueva copia el número de fotogramas de dibujo de la capa activa
+    // (no la duración en tiempo, que crece al estirar exposiciones).
+    const count = Math.max(1, Math.min(240, frames.length || Number(clip.duration) || 1));
     const blank = frameData(blankFrame());
     const layer = makeSublayer(`Capa ${layers.length + 1}`, Array.from({ length: count }, () => blank), undefined, clip.type);
     layers.push(layer);
@@ -1954,6 +2382,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     duplicate.frameDurations = getSublayerDurations(clip, source);
     duplicate.frameDurationSeconds = getSublayerDurationSeconds(clip, source);
     duplicate.keyframes = (source.keyframes || []).map((keyframe) => ({ ...keyframe }));
+    if (source.kind) duplicate.kind = source.kind;
+    if (source.animationMode) duplicate.animationMode = source.animationMode;
     const layers = getClipSublayers(clip);
     layers.splice(layers.indexOf(source) + 1, 0, duplicate);
     clip.activeSublayerId = duplicate.id;
@@ -2024,35 +2454,39 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const layer = activeSublayer(clip);
     if (!isEditableClip(clip) || !layer) return;
     saveActiveClipFrames();
+    const free = layerIsFreeLayer(layer);
+    const frame = layerEvalFrame(layer);
     const value = normalizedTransform(getKeyframeDraft());
     pushHistory();
     if (!Array.isArray(layer.keyframes)) layer.keyframes = [];
-    const existing = layer.keyframes.find((keyframe) => keyframe.frame === current);
+    const existing = keyframeAtFrame(layer, frame);
     if (existing) Object.assign(existing, value);
-    else layer.keyframes.push({ frame: current, ...value });
+    else layer.keyframes.push({ frame, ...value });
     layer.keyframes.sort((a, b) => a.frame - b.frame);
     keyframeDraft = value;
-    keyframeDraftKey = keyframeDraftIdentity(clip, layer, current);
+    keyframeDraftKey = keyframeDraftIdentity(clip, layer, frame);
     drawMain();
     syncFrameData();
     renderSublayers();
     persist();
-    notify(`Fotograma clave ${current + 1} guardado`);
+    notify(free ? `Clave en ${(frame / fps).toFixed(2)}s guardada` : `Fotograma clave ${current + 1} guardado`);
   }
   function deleteCurrentKeyframe() {
     const clip = activeClip();
     const layer = activeSublayer(clip);
     if (!layer) return;
-    if (!(layer.keyframes || []).some((keyframe) => keyframe.frame === current)) return;
+    const frame = layerEvalFrame(layer);
+    const existing = keyframeAtFrame(layer, frame);
+    if (!existing) return;
     pushHistory();
-    layer.keyframes = (layer.keyframes || []).filter((keyframe) => keyframe.frame !== current);
+    layer.keyframes = (layer.keyframes || []).filter((keyframe) => keyframe !== existing);
     keyframeDraft = null;
     keyframeDraftKey = '';
     drawMain();
     syncFrameData();
     renderSublayers();
     persist();
-    notify('Fotograma clave eliminado');
+    notify(layerIsFreeLayer(layer) ? `Clave en ${(frame / fps).toFixed(2)}s eliminada` : 'Fotograma clave eliminado');
   }
   function updateKeyframeDraftFromControls() {
     const clip = activeClip();
@@ -2483,10 +2917,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         }
         setSublayerDurations(clip, layer, keptDurations);
         layer.keyframes = (layer.keyframes || []).filter((keyframe) => keyframe.frame < keepCount);
+        layer.texts = (layer.texts || []).filter((entry) => Number(entry.frame) < keepCount);
       });
       if (clip.id === activeClipId && timelineMode === 'frames') {
         const layer = activeSublayer(clip);
         frames.length = Math.max(1, getSublayerFrames(clip, layer).length);
+        frameTextBases.length = frames.length;
         current = Math.min(current, frames.length - 1);
         syncFramePlaybackPosition();
         drawMain();
@@ -2559,8 +2995,134 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#inlineStretchRange').value = String(exposure);
   }
 
+  function freeTrackSpanFrames(clip, layer) {
+    const keyframeMax = (layer?.keyframes || []).reduce((max, keyframe) => Math.max(max, Number(keyframe.frame) || 0), 0);
+    return Math.max(1,
+      Math.ceil(Math.max(clipTimelineDuration(clip), Number(clip?.duration) || 0)),
+      Math.ceil(keyframeMax) + 1,
+      layer ? sublayerTimelineDuration(clip, layer) : 1);
+  }
+  function freeTimeFromClientX(clientX, unit) {
+    const viewport = $('#framesViewport');
+    const rect = viewport.getBoundingClientRect();
+    const x = clientX - rect.left + viewport.scrollLeft - timelinePad();
+    return Math.max(0, x / unit);
+  }
+  function refreshFreeSeekView() {
+    setPlayheadPosition(framePlaybackCursor, 'frames');
+    const clip = activeClip();
+    const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    if (layerIsFreeLayer(layer)) {
+      $('#frameStatus').textContent = `${layer.name} · ${(framePlaybackCursor / fps).toFixed(2)}s · Modo Libre`;
+    }
+  }
+  function seekFreeTime(t, { rebuild = true } = {}) {
+    const clip = activeClip();
+    const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    if (!layerIsFreeLayer(layer)) return;
+    const span = freeTrackSpanFrames(clip, layer);
+    framePlaybackCursor = Math.max(0, Math.min(span, Number(t) || 0));
+    current = sublayerFrameIndexAtTime(clip, layer, framePlaybackCursor);
+    layer.current = current;
+    clip.current = current;
+    freeSelectedFrame = null;
+    drawMain();
+    if (rebuild) syncFrameData();
+    else refreshFreeSeekView();
+  }
+  function attachFreeTrackHandlers(track, unit, spanFrames) {
+    track.addEventListener('pointerdown', (event) => {
+      if (isPlaying) stopPlayback();
+      const diamond = event.target.closest('.free-diamond');
+      const time = freeTimeFromClientX(event.clientX, unit);
+      if (diamond) {
+        const frame = Number(diamond.dataset.kfFrame);
+        freeSelectedFrame = frame;
+        freeKfDrag = { frame, startX: event.clientX, moved: false, history: false, diamond };
+        diamond.classList.add('selected');
+        syncFreeKeyframeBar();
+        try { track.setPointerCapture?.(event.pointerId); } catch { /* sin puntero activo (jsdom) */ }
+        return;
+      }
+      freeKfDrag = { scrub: true, startX: event.clientX };
+      seekFreeTime(time, { rebuild: false });
+      try { track.setPointerCapture?.(event.pointerId); } catch { /* sin puntero activo (jsdom) */ }
+    });
+    track.addEventListener('pointermove', (event) => {
+      if (!freeKfDrag) return;
+      const time = freeTimeFromClientX(event.clientX, unit);
+      if (freeKfDrag.scrub) {
+        seekFreeTime(time, { rebuild: false });
+        return;
+      }
+      const dx = event.clientX - freeKfDrag.startX;
+      if (!freeKfDrag.moved && Math.abs(dx) < 3) return;
+      if (!freeKfDrag.history) {
+        pushHistory();
+        freeKfDrag.history = true;
+      }
+      freeKfDrag.moved = true;
+      const clip = activeClip();
+      const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+      const keyframe = layer ? keyframeAtFrame(layer, freeKfDrag.frame) : null;
+      if (!layer || !keyframe) return;
+      const nextFrame = Math.round(Math.max(0, Math.min(spanFrames, time)) * 1000) / 1000;
+      keyframe.frame = nextFrame;
+      freeKfDrag.frame = nextFrame;
+      freeSelectedFrame = nextFrame;
+      layer.keyframes.sort((a, b) => a.frame - b.frame);
+      keyframeDraft = null;
+      keyframeDraftKey = '';
+      if (freeKfDrag.diamond) freeKfDrag.diamond.style.left = `${nextFrame * unit}px`;
+      drawMain();
+      syncFreeKeyframeBar();
+    });
+    const finish = () => {
+      if (!freeKfDrag) return;
+      const drag = freeKfDrag;
+      freeKfDrag = null;
+      if (drag.moved) {
+        persist();
+        syncFrameData();
+        notify('Clave reubicada en el tiempo');
+      } else if (drag.scrub) {
+        syncFrameData();
+        persist();
+      }
+    };
+    track.addEventListener('pointerup', finish);
+    track.addEventListener('pointercancel', finish);
+    track.addEventListener('dblclick', (event) => {
+      if (event.target.closest('.free-diamond')) return;
+      seekFreeTime(freeTimeFromClientX(event.clientX, unit), { rebuild: false });
+      saveCurrentKeyframe();
+    });
+  }
+  function buildFreeTrack(clip, layer, unit, spanFrames) {
+    const track = document.createElement('div');
+    track.className = 'free-track';
+    track.style.width = `${spanFrames * unit}px`;
+    const line = document.createElement('div');
+    line.className = 'free-track-line';
+    track.appendChild(line);
+    (layer.keyframes || []).forEach((keyframe) => {
+      const frame = Number(keyframe.frame) || 0;
+      const diamond = document.createElement('button');
+      diamond.type = 'button';
+      diamond.className = 'free-diamond';
+      if (freeSelectedFrame !== null && Math.abs(freeSelectedFrame - frame) <= 0.001) diamond.classList.add('selected');
+      diamond.style.left = `${frame * unit}px`;
+      diamond.dataset.kfFrame = String(frame);
+      diamond.title = `Clave · ${(frame / fps).toFixed(2)}s${keyframe.ease && keyframe.ease !== 'linear' ? ` · ${keyframe.ease}` : ''}`;
+      diamond.setAttribute('aria-label', diamond.title);
+      track.appendChild(diamond);
+    });
+    attachFreeTrackHandlers(track, unit, spanFrames);
+    return track;
+  }
   function syncFrameData() {
     framesRow.replaceChildren();
+    framesRow.classList.remove('free-row');
     if (timelineMode !== 'clips') {
       ruler.replaceChildren();
       ruler.style.position = '';
@@ -2569,6 +3131,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     }
     const clip = activeClip();
     const timelineLayer = isEditableClip(clip) ? activeSublayer(clip) : null;
+    const freeActive = timelineMode === 'frames' && layerIsFreeLayer(timelineLayer);
     const durations = timelineLayer ? getSublayerDurations(clip, timelineLayer) : frames.map(() => 1);
     const totalTimelineFrames = Math.min(timelineFrameLimit(), Math.max(1, durations.reduce((sum, value) => sum + value, 0)));
     if (timelineMode !== 'clips') {
@@ -2580,6 +3143,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       }
     }
     const unit = timelineUnit();
+    let freeSpanFrames = totalTimelineFrames;
+    if (freeActive) {
+      freeSpanFrames = freeTrackSpanFrames(clip, timelineLayer);
+      framesRow.classList.add('free-row');
+      framesRow.appendChild(buildFreeTrack(clip, timelineLayer, unit, freeSpanFrames));
+    } else {
     frames.forEach((frame, index) => {
       const exposure = durations[index] || 1;
       const hasKeyframe = Boolean(timelineLayer?.keyframes?.some((keyframe) => keyframe.frame === index));
@@ -2649,6 +3218,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       cell.addEventListener('click', (event) => {
         if (event.target.closest('.frame-stretch-grip')) return;
         if (frameHoldTriggered) { frameHoldTriggered = false; return; }
+        if (lastGripDragEnd && Date.now() - lastGripDragEnd < 450) { lastGripDragEnd = 0; return; }
         const now = Date.now();
         const isDouble = lastFrameTap.index === index && (now - lastFrameTap.time) < 380;
         lastFrameTap = { index, time: now };
@@ -2663,21 +3233,23 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       });
       framesRow.appendChild(cell);
     });
+    }
     const editableLayer = timelineMode === 'frames' && isEditableClip(clip) ? activeSublayer(clip) : null;
     const currentExposure = editableLayer ? (durations[current] || 1) : 1;
     $('#frameStatus').textContent = timelineMode === 'clips'
       ? `${formatTimelineSeconds(globalPlaybackFrame)} / ${formatTimelineSeconds(timelineEndFrame())} · ${clips.length} clips`
-      : `${editableLayer ? `${editableLayer.name} · ` : ''}Fotograma ${current + 1} de ${frames.length} · ${currentExposure}f`;
+      : freeActive
+        ? `${editableLayer ? `${editableLayer.name} · ` : ''}${(framesPlayheadCursor() / fps).toFixed(2)}s · Modo Libre`
+        : `${editableLayer ? `${editableLayer.name} · ` : ''}Fotograma ${current + 1} de ${frames.length} · ${currentExposure}f`;
     if (timelineMode !== 'clips') {
       ruler.style.width = `${Math.max($('#framesViewport').clientWidth - timelinePad(), totalTimelineFrames * unit)}px`;
     }
-    framesRow.style.width = `${Math.max($('#framesViewport').clientWidth - timelinePad(), totalTimelineFrames * unit)}px`;
+    framesRow.style.width = `${Math.max($('#framesViewport').clientWidth - timelinePad(), (freeActive ? freeSpanFrames : totalTimelineFrames) * unit)}px`;
+    $('#timeline').classList.toggle('free-mode', freeActive);
     $('#frameCountMetric').textContent = String(frames.length).padStart(2, '0');
     const clipDurationFrames = timelineMode === 'frames' ? Math.max(clipTimelineDuration(clip), Number(clip?.duration) || 0) : timelineLength();
     $('#durationLabel').textContent = formatTimelineSeconds(clipDurationFrames);
-    const cursor = timelineMode === 'frames' && editableLayer
-      ? (isPlaying ? framePlaybackCursor : sublayerFrameStartTime(clip, editableLayer, current))
-      : timelineMode === 'clips' ? globalPlaybackFrame : current;
+    const cursor = timelineMode === 'clips' ? globalPlaybackFrame : framesPlayheadCursor();
     setPlayheadPosition(cursor, timelineMode);
     if (timelineMode === 'clips') updateTimelineTimeInput(cursor);
     $('#playBtn').classList.toggle('playing', isPlaying);
@@ -2685,7 +3257,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       ? '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm7 0h4v14h-4z"/></svg><span>Pausar</span>'
       : '<svg viewBox="0 0 24 24"><path d="m8 5 12 7-12 7z"/></svg><span>Reproducir</span>';
     if (editableLayer) {
-      setSublayerFrames(clip, editableLayer, frames.map(frameData));
+      setSublayerFrames(clip, editableLayer, serializeFrames());
       editableLayer.current = current;
       clip.current = current;
       clip.duration = Math.max(Number(clip.duration) || 0, clipTimelineDuration(clip));
@@ -2722,6 +3294,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     syncFramePlaybackPosition();
     keyframeDraft = null;
     keyframeDraftKey = '';
+    freeSelectedFrame = null;
     drawMain();
     syncFrameData();
     renderKeyframeEditor();
@@ -2736,6 +3309,121 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   function editableTimelineLayer() {
     const clip = activeClip();
     return timelineMode === 'frames' && isEditableClip(clip) ? activeSublayer(clip) : null;
+  }
+  // Alpha Lock: protege la transparencia de la capa activa (la 0.7 lo
+  // aplica de verdad en pincel, formas, relleno y borrador).
+  function activeAlphaLock() {
+    return Boolean(editableTimelineLayer()?.alphaLock);
+  }
+  let alphaMaskCanvas = null;
+  function maskedByFrameAlpha(source, base) {
+    if (!alphaMaskCanvas) alphaMaskCanvas = makeCanvas();
+    const maskContext = alphaMaskCanvas.getContext('2d');
+    maskContext.clearRect(0, 0, W, H);
+    maskContext.globalCompositeOperation = 'source-over';
+    maskContext.globalAlpha = 1;
+    maskContext.drawImage(source, 0, 0);
+    maskContext.globalCompositeOperation = 'destination-in';
+    maskContext.drawImage(base, 0, 0);
+    maskContext.globalCompositeOperation = 'source-over';
+    return alphaMaskCanvas;
+  }
+
+  // ---- Texto editable -----------------------------------------------------
+  // Cada fotograma con textos guarda una base de píxeles sin ellos
+  // (frameTextBases) y los textos viven como objetos en layer.texts; la
+  // visualización se recomponiendo base + textos. Los proyectos antiguos
+  // (solo cadenas) siguen funcionando igual.
+  let frameTextBases = [];
+  let textDraft = null;
+  let importedFonts = [];
+  const SYSTEM_FONTS = ['sans-serif', 'serif', 'monospace', 'cursive', 'fantasy', 'Arial', 'Georgia', 'Courier New', 'Verdana', 'Trebuchet MS'];
+  function activeLayerTexts(layer = editableTimelineLayer()) {
+    if (!layer) return [];
+    if (!Array.isArray(layer.texts)) layer.texts = [];
+    return layer.texts;
+  }
+  function textsForFrame(index, layer = editableTimelineLayer()) {
+    return activeLayerTexts(layer).filter((entry) => Number(entry.frame) === index);
+  }
+  function frameHasEditableTexts(index) {
+    return textsForFrame(index).length > 0;
+  }
+  function ensureFrameTextBase(index) {
+    if (frameTextBases[index]) return frameTextBases[index];
+    const base = makeCanvas();
+    base.getContext('2d').drawImage(frames[index] || blankFrame(), 0, 0);
+    frameTextBases[index] = base;
+    return base;
+  }
+  function drawTextOn(context, entry) {
+    context.save();
+    context.fillStyle = /^#[0-9a-f]{6}$/i.test(entry.color || '') ? entry.color : '#1b1c22';
+    const weight = entry.bold ? 'bold ' : '';
+    const style = entry.italic ? 'italic ' : '';
+    const family = entry.font || 'sans-serif';
+    context.font = `${style}${weight}${Math.max(8, Number(entry.size) || 32)}px ${family}`;
+    context.textBaseline = 'top';
+    context.fillText(String(entry.text ?? ''), Number(entry.x) || 0, Number(entry.y) || 0);
+    context.restore();
+  }
+  function redrawFrameDisplay(index) {
+    const base = frameTextBases[index];
+    const display = frames[index];
+    if (!base || !display) return;
+    const context = display.getContext('2d');
+    context.clearRect(0, 0, W, H);
+    context.drawImage(base, 0, 0);
+    textsForFrame(index).forEach((entry) => drawTextOn(context, entry));
+    invalidateFrameCache(display);
+  }
+  function composeLayerTexts(layer) {
+    const list = Array.isArray(layer?.texts) ? layer.texts : [];
+    const seen = new Set();
+    list.forEach((entry) => {
+      const index = Number(entry.frame);
+      if (!Number.isInteger(index) || index < 0 || index >= frames.length || seen.has(index)) return;
+      seen.add(index);
+      if (!frameTextBases[index]) ensureFrameTextBase(index);
+      redrawFrameDisplay(index);
+    });
+  }
+  function frameEntryData(canvas, index) {
+    const texts = textsForFrame(index);
+    if (!texts.length) {
+      frameTextBases[index] = null;
+      return frameData(canvas);
+    }
+    const base = frameTextBases[index] || canvas;
+    return { image: frameData(base) };
+  }
+  function serializeFrames() {
+    return frames.map((canvas, index) => frameEntryData(canvas, index));
+  }
+  async function restoreFrameList(entries) {
+    const list = Array.isArray(entries) && entries.length ? entries : [null];
+    const restored = [];
+    const bases = [];
+    for (const entry of list) {
+      if (entry && typeof entry === 'object' && typeof entry.image === 'string') {
+        const base = await restoreData(entry.image);
+        bases.push(base);
+        const display = makeCanvas();
+        display.getContext('2d').drawImage(base, 0, 0);
+        restored.push(display);
+      } else {
+        bases.push(null);
+        restored.push(await restoreData(entry));
+      }
+    }
+    frameTextBases = bases;
+    return restored;
+  }
+  function previewTextFrame() {
+    const index = current;
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(strokeBase, 0, 0);
+    textsForFrame(index).forEach((entry) => drawTextOn(ctx, entry));
   }
   function syncFrameSelectionUI() {
     const bar = $('#frameSelectionBar');
@@ -2798,10 +3486,19 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const start = Math.max(0, Math.min(frames.length, position));
     items.forEach((item, offset) => {
       frames.splice(start + offset, 0, item.canvas);
+      frameTextBases.splice(start + offset, 0, null);
       durations.splice(start + offset, 0, Math.max(1, Math.round(Number(item.exposure) || 1)));
     });
     if (layer) {
       const shift = items.length;
+      const movedTexts = activeLayerTexts(layer)
+        .map((entry) => ({ ...entry, frame: entry.frame >= start ? entry.frame + shift : entry.frame }));
+      items.forEach((item, offset) => {
+        (Array.isArray(item.texts) ? item.texts : []).forEach((entry) => {
+          movedTexts.push({ ...entry, id: createId(), frame: start + offset });
+        });
+      });
+      layer.texts = movedTexts.sort((a, b) => a.frame - b.frame);
       const moved = (layer.keyframes || []).map((keyframe) => ({
         ...keyframe,
         frame: keyframe.frame >= start ? keyframe.frame + shift : keyframe.frame,
@@ -2810,7 +3507,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         if (item.transform) moved.push({ frame: start + offset, ...item.transform });
       });
       layer.keyframes = moved.sort((a, b) => a.frame - b.frame);
-      setSublayerFrames(clip, layer, frames.map(frameData));
+      setSublayerFrames(clip, layer, serializeFrames());
       setSublayerDurations(clip, layer, durations);
       clip.duration = Math.max(Number(clip.duration) || 0, clipTimelineDuration(clip));
       syncClipTimeSeconds(clip);
@@ -2828,6 +3525,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         canvas: cloneSingleCanvas(frames[index]),
         exposure: Math.max(1, Math.round(durations[index] || 1)),
         transform: keyframeTransformAt(layer, index),
+        texts: textsForFrame(index, layer).map((entry) => ({ ...entry })),
       }));
     if (!items.length) return 0;
     frameClipboard = { frames: items, fps, width: W, height: H, copiedAt: Date.now() };
@@ -2873,6 +3571,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       canvas: scaleCanvasToProject(entry.canvas),
       exposure,
       transform: entry.transform,
+      texts: Array.isArray(entry.texts) ? entry.texts.map((textEntry) => ({ ...textEntry })) : [],
     }));
     pushHistory(true);
     const result = insertFramesAt(current + 1, items);
@@ -2907,7 +3606,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (exposure < 1) break;
       remainingBudget -= exposure;
       remainingSlots -= 1;
-      items.push({ canvas: cloneSingleCanvas(frames[index]), exposure, transform: keyframeTransformAt(layer, index) });
+      items.push({
+        canvas: cloneSingleCanvas(frames[index]),
+        exposure,
+        transform: keyframeTransformAt(layer, index),
+        texts: textsForFrame(index, layer).map((entry) => ({ ...entry })),
+      });
     }
     if (!items.length) return notify('El clip ya alcanzó su límite de fotogramas');
     pushHistory(true);
@@ -2936,17 +3640,24 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const removed = new Set(selected);
     [...selected].sort((a, b) => b - a).forEach((index) => {
       frames.splice(index, 1);
+      frameTextBases.splice(index, 1);
       durations.splice(index, 1);
     });
     const nextIndex = Math.max(0, Math.min(selected[0], frames.length - 1));
     if (layer) {
+      layer.texts = activeLayerTexts(layer)
+        .filter((entry) => !removed.has(entry.frame))
+        .map((entry) => ({
+          ...entry,
+          frame: entry.frame - selected.filter((index) => index < entry.frame).length,
+        }));
       layer.keyframes = (layer.keyframes || [])
         .filter((keyframe) => !removed.has(keyframe.frame))
         .map((keyframe) => ({
           ...keyframe,
           frame: keyframe.frame - selected.filter((index) => index < keyframe.frame).length,
         }));
-      setSublayerFrames(clip, layer, frames.map(frameData));
+      setSublayerFrames(clip, layer, serializeFrames());
       setSublayerDurations(clip, layer, durations);
       clip.duration = Math.max(1, Math.min(Number(clip.duration) || 1, Math.max(1, clipTimelineDuration(clip))));
       syncClipTimeSeconds(clip);
@@ -3034,6 +3745,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   function brushIsAvailable(style) {
     if (style === 'solid') return true;
     if (['calligraphy', 'crayon', 'airbrush', 'technical'].includes(style)) return true;
+    // Pinceles nuevos de la 0.7: disponibles sin beta, con trazo diferenciado.
+    if (['pencil', 'ink', 'watercolor', 'charcoal', 'marker', 'pixel'].includes(style)) return true;
     if (!betaPreferences.brushesEnabled) return false;
     if (style === 'storyboard') return betaPreferences.brushStoryboard;
     if (style === 'graphite') return betaPreferences.brushGraphite;
@@ -3050,17 +3763,19 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   function syncQuickBrush() {
     const style = activeBrushStyle();
-    const toolLabels = { brush: 'Pincel', eraser: 'Borrador', fill: 'Relleno', moveFrame: 'Mover', shape: 'Forma', eyedropper: 'Pipeta' };
+    const toolLabels = { brush: 'Pincel', eraser: 'Borrador', smudge: 'Difuminar', fill: 'Relleno', moveFrame: 'Mover', shape: 'Forma', text: 'Texto', eyedropper: 'Pipeta' };
     const name = $('#quickBrushName');
     if (name) name.textContent = tool === 'brush' ? (BETA_BRUSH_LABELS[style] || 'Pincel') : (toolLabels[tool] || 'Pincel');
     const badge = $('#quickBrushBadge');
-    if (badge) badge.hidden = tool !== 'brush' || style === 'solid';
+    if (badge) badge.hidden = tool !== 'brush' || !BETA_BRUSH_LABELS[style];
     const icon = $('#quickBrushIcon');
     if (icon) {
       if (tool === 'eraser') icon.textContent = '⌫';
+      else if (tool === 'smudge') icon.textContent = '≈';
       else if (tool === 'fill') icon.textContent = '◈';
       else if (tool === 'moveFrame') icon.textContent = '⤢';
       else if (tool === 'shape') icon.textContent = '／';
+      else if (tool === 'text') icon.textContent = 'T';
       else icon.textContent = style === 'storyboard' ? '▤' : style === 'shading' ? '◍' : '✳';
     }
     $('#brushQuickbar')?.classList.toggle('is-beta', style !== 'solid');
@@ -3139,9 +3854,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   $('#roundTipBtn').addEventListener('click', () => { brushTip = 'round'; updateBrushPreview(); persist(); });
   $('#squareTipBtn').addEventListener('click', () => { brushTip = 'square'; updateBrushPreview(); persist(); });
   const brushPresets = {
-    pencil: { size: 3, opacity: 0.74, smoothing: 0.34, tip: 'round', style: 'solid' },
-    ink: { size: 5, opacity: 1, smoothing: 0.48, tip: 'round', style: 'solid' },
-    marker: { size: 18, opacity: 0.52, smoothing: 0.08, tip: 'square', style: 'solid' },
+    pencil: { size: 4, opacity: 0.8, smoothing: 0.3, tip: 'round', style: 'pencil' },
+    ink: { size: 6, opacity: 1, smoothing: 0.45, tip: 'round', style: 'ink' },
+    marker: { size: 20, opacity: 0.55, smoothing: 0.1, tip: 'square', style: 'marker' },
+    watercolor: { size: 30, opacity: 0.85, smoothing: 0.3, tip: 'round', style: 'watercolor' },
+    charcoal: { size: 16, opacity: 0.75, smoothing: 0.15, tip: 'round', style: 'charcoal' },
+    pixel: { size: 8, opacity: 1, smoothing: 0, tip: 'square', style: 'pixel' },
     storyboard: { size: 20, opacity: 0.62, smoothing: 0.1, tip: 'square', style: 'storyboard' },
     graphite: { size: 5, opacity: 0.82, smoothing: 0.4, tip: 'round', style: 'graphite' },
     shading: { size: 30, opacity: 0.4, smoothing: 0.2, tip: 'round', style: 'shading' },
@@ -3250,13 +3968,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       line: ['／', 'Línea'], rectangle: ['□', 'Rectángulo'], ellipse: ['◯', 'Óvalo'], circle: ['◯', 'Círculo'], polygon: ['⬡', 'Polígono'],
     };
     const labels = {
-      brush: ['✳', 'Pincel'], eraser: ['⌫', 'Borrador'], shape: shapeLabels[shapeType],
-      fill: ['◈', 'Relleno'], eyedropper: ['', 'Pipeta'], moveFrame: ['⤢', 'Mover frame'],
+      brush: ['✳', 'Pincel'], eraser: ['⌫', 'Borrador'], smudge: ['≈', 'Difuminar'], shape: shapeLabels[shapeType],
+      text: ['T', 'Texto'], fill: ['◈', 'Relleno'], eyedropper: ['', 'Pipeta'], moveFrame: ['⤢', 'Mover frame'],
     };
     $('#currentToolIcon').textContent = labels[tool]?.[0] || '✳';
     $('#currentToolName').textContent = labels[tool]?.[1] || 'Pincel';
     syncQuickBrush();
-    art.style.cursor = tool === 'eraser' ? 'cell' : tool === 'moveFrame' ? 'move' : 'crosshair';
+    art.style.cursor = tool === 'eraser' || tool === 'smudge' ? 'cell' : tool === 'moveFrame' ? 'move' : tool === 'text' ? 'text' : 'crosshair';
     if (timelineMode === 'clips') renderComposition(globalPlaybackFrame);
     else drawMain();
   }
@@ -3451,7 +4169,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         return;
       }
       keyframeDraft = removeParentTransform(state.previewTransform, state.parentTransform);
-      keyframeDraftKey = keyframeDraftIdentity(clip, layer, state.frame);
+      keyframeDraftKey = keyframeDraftIdentity(clip, layer, layerEvalFrame(layer));
       saveCurrentKeyframe();
     } else {
       const clip = clips.find((item) => item.id === state.clipId && item.type === 'motion');
@@ -3638,8 +4356,154 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     target.stroke();
     target.restore();
   }
+  // ---- Pinceles nuevos de la 0.7: trazos realmente diferenciados -----------
+  function drawPencilSegment(from, to, target) {
+    // Lápiz: grafito fino y granulado, dos pasadas desviadas con opacidad media.
+    target.save();
+    target.lineCap = 'round';
+    target.lineJoin = 'round';
+    target.strokeStyle = color;
+    target.lineWidth = Math.max(0.8, size * 0.45);
+    for (let pass = 0; pass < 2; pass += 1) {
+      target.globalAlpha = 0.3 + Math.random() * 0.2;
+      const jitter = size * 0.4;
+      const ox = (Math.random() - 0.5) * jitter;
+      const oy = (Math.random() - 0.5) * jitter;
+      target.beginPath();
+      target.moveTo(from.x + ox, from.y + oy);
+      target.lineTo(to.x + ox, to.y + oy);
+      target.stroke();
+    }
+    target.restore();
+  }
+  function drawInkSegment(from, to, target) {
+    // Tinta: opacidad plena y grosor según velocidad (rápido = más fino).
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const speed = Math.min(1, distance / Math.max(6, size * 3));
+    target.save();
+    target.lineCap = 'round';
+    target.lineJoin = 'round';
+    target.strokeStyle = color;
+    target.globalAlpha = 1;
+    target.lineWidth = Math.max(0.8, size * (1.05 - speed * 0.7));
+    target.beginPath();
+    target.moveTo(from.x, from.y);
+    target.lineTo(to.x, to.y);
+    target.stroke();
+    target.restore();
+  }
+  function drawWatercolorSegment(from, to, target) {
+    // Acuarela: manchas suaves translúcidas que se solapan sin acumular oscuro.
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const step = Math.max(3, size * 0.22);
+    const steps = Math.max(1, Math.ceil(distance / step));
+    target.save();
+    target.globalAlpha = 1;
+    for (let index = 0; index <= steps; index += 1) {
+      const t = index / steps;
+      const x = from.x + (to.x - from.x) * t;
+      const y = from.y + (to.y - from.y) * t;
+      const radius = Math.max(2, size * (0.55 + Math.random() * 0.35));
+      const gradient = target.createRadialGradient(x, y, radius * 0.15, x, y, radius);
+      gradient.addColorStop(0, colorWithAlpha(color, 0.12));
+      gradient.addColorStop(0.72, colorWithAlpha(color, 0.06));
+      gradient.addColorStop(1, colorWithAlpha(color, 0));
+      target.fillStyle = gradient;
+      target.beginPath();
+      target.arc(x, y, radius, 0, Math.PI * 2);
+      target.fill();
+    }
+    target.restore();
+  }
+  function drawCharcoalSegment(from, to, target) {
+    // Carboncillo: trazo grueso, granuloso y con moteado.
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const step = Math.max(2, size * 0.18);
+    const steps = Math.max(1, Math.ceil(distance / step));
+    target.save();
+    target.lineCap = 'round';
+    target.strokeStyle = color;
+    for (let pass = 0; pass < 5; pass += 1) {
+      target.globalAlpha = 0.14 + Math.random() * 0.16;
+      target.lineWidth = Math.max(1, size * (0.3 + Math.random() * 0.4));
+      const offset = (Math.random() - 0.5) * size * 0.7;
+      target.beginPath();
+      for (let index = 0; index <= steps; index += 1) {
+        const t = index / steps;
+        const x = from.x + (to.x - from.x) * t + (Math.random() - 0.5) * size * 0.2;
+        const y = from.y + (to.y - from.y) * t + offset + (Math.random() - 0.5) * size * 0.2;
+        if (index === 0) target.moveTo(x, y); else target.lineTo(x, y);
+      }
+      target.stroke();
+    }
+    // Grano: motas puntuales alrededor del trazo.
+    target.globalAlpha = 0.5;
+    target.fillStyle = color;
+    const speckles = Math.max(2, Math.round(steps * 1.5));
+    for (let index = 0; index < speckles; index += 1) {
+      const t = Math.random();
+      const x = from.x + (to.x - from.x) * t + (Math.random() - 0.5) * size;
+      const y = from.y + (to.y - from.y) * t + (Math.random() - 0.5) * size;
+      const grain = Math.max(1, size * 0.12);
+      target.fillRect(Math.round(x), Math.round(y), Math.ceil(grain), Math.ceil(grain));
+    }
+    target.restore();
+  }
+  function drawMarkerSegment(from, to, target) {
+    // Marcador: plumilla rectangular inclinada, sin acumulación dentro del trazo.
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const step = Math.max(1.5, size * 0.14);
+    const steps = Math.max(1, Math.ceil(distance / step));
+    const width = Math.max(3, size);
+    const thick = Math.max(2, size * 0.42);
+    const angle = Math.atan2(to.y - from.y, to.x - from.x) + Math.PI / 4;
+    target.save();
+    target.globalAlpha = 1;
+    target.fillStyle = color;
+    for (let index = 0; index <= steps; index += 1) {
+      const t = index / steps;
+      const x = from.x + (to.x - from.x) * t;
+      const y = from.y + (to.y - from.y) * t;
+      target.save();
+      target.translate(x, y);
+      target.rotate(angle);
+      target.fillRect(-width / 2, -thick / 2, width, thick);
+      target.restore();
+    }
+    target.restore();
+  }
+  function drawPixelSegment(from, to, target) {
+    // Pixel art: rejilla entera, sin antialias y sin suavizado.
+    const cell = Math.max(2, Math.round(size));
+    target.save();
+    target.globalAlpha = 1;
+    target.fillStyle = color;
+    let x0 = Math.round(from.x / cell);
+    let y0 = Math.round(from.y / cell);
+    const x1 = Math.round(to.x / cell);
+    const y1 = Math.round(to.y / cell);
+    const dx = Math.abs(x1 - x0);
+    const dy = -Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1;
+    const sy = y0 < y1 ? 1 : -1;
+    let error = dx + dy;
+    // Limita el número de celdas por segmento (evita bucles con coords enormes).
+    let guard = 0;
+    for (;;) {
+      target.fillRect(x0 * cell, y0 * cell, cell, cell);
+      if ((x0 === x1 && y0 === y1) || guard > 4096) break;
+      const twice = 2 * error;
+      if (twice >= dy) { error += dy; x0 += sx; }
+      if (twice <= dx) { error += dx; y0 += sy; }
+      guard += 1;
+    }
+    target.restore();
+  }
   function drawSegment(from, to) {
-    const target = tool === 'brush' && strokeBuffer ? strokeBuffer.getContext('2d') : ctx;
+    const target = tool === 'brush' && strokeBuffer
+      ? strokeBuffer.getContext('2d')
+      : (tool === 'eraser' && frameHasEditableTexts(current)) ? strokeBase.getContext('2d')
+      : ctx;
     if (tool === 'brush') {
       const style = activeBrushStyle();
       if (style === 'shading') { drawShadingSegment(from, to, target); return; }
@@ -3649,6 +4513,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (style === 'crayon') { drawCrayonSegment(from, to, target); return; }
       if (style === 'airbrush') { drawAirbrushSegment(from, to, target); return; }
       if (style === 'technical') { drawTechnicalSegment(from, to, target); return; }
+      if (style === 'pencil') { drawPencilSegment(from, to, target); return; }
+      if (style === 'ink') { drawInkSegment(from, to, target); return; }
+      if (style === 'watercolor') { drawWatercolorSegment(from, to, target); return; }
+      if (style === 'charcoal') { drawCharcoalSegment(from, to, target); return; }
+      if (style === 'marker') { drawMarkerSegment(from, to, target); return; }
+      if (style === 'pixel') { drawPixelSegment(from, to, target); return; }
     }
     target.save();
     setStrokeStyle(target, 1);
@@ -3662,6 +4532,28 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     target.stroke();
     target.restore();
   }
+  // Difuminar: arrastra los píxeles bajo el cursor para mezclar colores.
+  // La opacidad actúa como fuerza de mezcla del trazo.
+  function smudgeAt(from, to, targetContext = ctx, sourceCanvas = art) {
+    const patch = Math.max(8, Math.min(96, size * 2.2));
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const distance = Math.hypot(dx, dy);
+    const steps = Math.max(1, Math.min(96, Math.ceil(distance / Math.max(2, patch * 0.3))));
+    const strength = 0.25 + Math.max(0, Math.min(1, opacity)) * 0.6;
+    targetContext.save();
+    targetContext.globalAlpha = strength;
+    targetContext.globalCompositeOperation = 'source-over';
+    for (let index = 1; index <= steps; index += 1) {
+      const t = index / steps;
+      const x = from.x + dx * t;
+      const y = from.y + dy * t;
+      targetContext.drawImage(sourceCanvas, from.x - patch / 2, from.y - patch / 2, patch, patch,
+        x - patch / 2, y - patch / 2, patch, patch);
+    }
+    targetContext.restore();
+  }
+
   function flushStrokePreview() {
     if (!strokeBase || !strokeBuffer) return;
     ctx.clearRect(0, 0, W, H);
@@ -3669,8 +4561,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, opacity));
     ctx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(strokeBuffer, 0, 0);
+    // Alpha Lock: el trazo nuevo solo se compone donde ya había píxeles.
+    ctx.drawImage(activeAlphaLock() ? maskedByFrameAlpha(strokeBuffer, strokeBase) : strokeBuffer, 0, 0);
     ctx.restore();
+    if (frameHasEditableTexts(current)) textsForFrame(current).forEach((entry) => drawTextOn(ctx, entry));
+    invalidateFrameCache(art);
   }
 
   function renderShape(to) {
@@ -3708,11 +4603,37 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
 
   function commitCanvasToCurrentFrame() {
-    const frame = ensureFrameWritable(current);
-    const frameContext = frame.getContext('2d');
-    frameContext.clearRect(0, 0, W, H);
-    frameContext.drawImage(art, 0, 0);
-    invalidateFrameCache(frame);
+    const index = current;
+    const texts = textsForFrame(index);
+    const base = frameTextBases[index];
+    if (!texts.length || !base) {
+      const frame = ensureFrameWritable(index);
+      const frameContext = frame.getContext('2d');
+      frameContext.clearRect(0, 0, W, H);
+      frameContext.drawImage(art, 0, 0);
+      invalidateFrameCache(frame);
+      return;
+    }
+    // Con texto editable el fotograma guardado es la base sin textos; los
+    // textos se recomponen sobre la visualización.
+    const baseContext = base.getContext('2d');
+    baseContext.clearRect(0, 0, W, H);
+    if (tool === 'brush' && strokeBase && strokeBuffer) {
+      baseContext.drawImage(strokeBase, 0, 0);
+      baseContext.save();
+      baseContext.globalAlpha = Math.max(0, Math.min(1, opacity));
+      baseContext.globalCompositeOperation = 'source-over';
+      baseContext.drawImage(activeAlphaLock() ? maskedByFrameAlpha(strokeBuffer, strokeBase) : strokeBuffer, 0, 0);
+      baseContext.restore();
+    } else if (tool === 'shape' && strokeBase && typeof preview !== 'undefined' && preview) {
+      baseContext.drawImage(strokeBase, 0, 0);
+      baseContext.drawImage(activeAlphaLock() ? maskedByFrameAlpha(preview, strokeBase) : preview, 0, 0);
+    } else if (strokeBase) {
+      // Eraser y difuminar actualizaron strokeBase en sitio.
+      baseContext.drawImage(strokeBase, 0, 0);
+    }
+    redrawFrameDisplay(index);
+    invalidateFrameCache(frames[index]);
   }
 
   function showGestureHud(message, timeout = 0) {
@@ -3808,12 +4729,19 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const x = Math.floor(location.x);
     const y = Math.floor(location.y);
     if (x < 0 || y < 0 || x >= W || y >= H) return;
-    const image = ctx.getImageData(0, 0, W, H);
+    // Con texto editable el relleno trabaja sobre la base sin textos.
+    const textFrameBase = frameHasEditableTexts(current) ? frameTextBases[current] : null;
+    const fillContext = textFrameBase ? textFrameBase.getContext('2d') : ctx;
+    const image = fillContext.getImageData(0, 0, W, H);
     const pixels = image.data;
     const start = (y * W + x) * 4;
     const target = [pixels[start], pixels[start + 1], pixels[start + 2], pixels[start + 3]];
     const replacement = [parseInt(color.slice(1, 3), 16), parseInt(color.slice(3, 5), 16), parseInt(color.slice(5, 7), 16), 255];
     if (target.every((channel, index) => channel === replacement[index])) return;
+    if (activeAlphaLock() && target[3] === 0) {
+      notify('Alpha Lock activo: el relleno no entra en la transparencia');
+      return;
+    }
     const threshold = fillTolerance * 2.55;
     const thresholdSquared = threshold * threshold * 3;
     const visited = new Uint8Array(W * H);
@@ -3859,8 +4787,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       }
     }
     pushHistory();
-    ctx.putImageData(image, 0, 0);
-    commitCanvasToCurrentFrame();
+    fillContext.putImageData(image, 0, 0);
+    if (textFrameBase) {
+      redrawFrameDisplay(current);
+      invalidateFrameCache(frames[current]);
+    } else {
+      commitCanvasToCurrentFrame();
+    }
     drawMain();
     syncFrameData();
     persist();
@@ -3910,11 +4843,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     strokeFrameSnapshot.getContext('2d').drawImage(frames[current], 0, 0);
     strokeBuffer = makeCanvas();
     strokeBase = makeCanvas();
-    strokeBase.getContext('2d').drawImage(art, 0, 0);
+    const textFrame = frameHasEditableTexts(current);
+    if (textFrame) strokeBase.getContext('2d').drawImage(ensureFrameTextBase(current), 0, 0);
+    else strokeBase.getContext('2d').drawImage(art, 0, 0);
     undoStackBeforeStroke = undoStack.slice();
     redoStackBeforeStroke = redoStack.slice();
     pushHistory();
-    startPoint = point(event);
+    startPoint = guideShouldSnapTool() ? snapPointToGuide(point(event)) : point(event);
     previousPoint = startPoint;
     if (tool === 'brush') {
       const strokeCtx = strokeBuffer.getContext('2d');
@@ -3938,16 +4873,663 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       }
       flushStrokePreview();
     } else if (tool === 'eraser') {
-      ctx.save();
-      setStrokeStyle(ctx);
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.globalAlpha = 1;
-      ctx.beginPath();
-      ctx.arc(startPoint.x, startPoint.y, size / 2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      const eraseTarget = textFrame ? strokeBase.getContext('2d') : ctx;
+      eraseTarget.save();
+      setStrokeStyle(eraseTarget);
+      eraseTarget.globalCompositeOperation = 'destination-out';
+      eraseTarget.globalAlpha = 1;
+      eraseTarget.beginPath();
+      eraseTarget.arc(startPoint.x, startPoint.y, size / 2, 0, Math.PI * 2);
+      eraseTarget.fill();
+      eraseTarget.restore();
+      if (textFrame) previewTextFrame();
+    } else if (tool === 'smudge') {
+      // El muestreo ocurre al mover: el primer punto es el origen del arrastre.
+      previousPoint = startPoint;
     }
   }
+  // ---- Huesos (beta) ------------------------------------------------------
+  // Cadena de huesos por clip: adjunta capas, rota con IK básico (FK) y
+  // registra la pose como keyframes de capa en el fotograma actual.
+  function editableBonesClip() {
+    const clip = activeClip();
+    return isEditableClip(clip) && timelineMode === 'frames' ? clip : null;
+  }
+  function clipBones() {
+    const clip = editableBonesClip();
+    if (!clip) return [];
+    if (!Array.isArray(clip.bones)) clip.bones = [];
+    return clip.bones;
+  }
+  function activeBone() {
+    return clipBones().find((bone) => bone.id === activeBoneId) || null;
+  }
+  function boneParent(bone, bones = clipBones()) {
+    return bones.find((item) => item.id === bone.parent) || null;
+  }
+  function boneRoot(bone, bones = clipBones()) {
+    const parent = boneParent(bone, bones);
+    if (!parent) return { x: Number(bone.x) || 0, y: Number(bone.y) || 0 };
+    const tip = boneTip(parent, bones);
+    // ox/oy es el desfase respecto a la punta del padre: al girar o mover el
+    // padre la raíz sigue derivándose de su punta (jerarquía respetada).
+    return { x: tip.x + (Number(bone.ox) || 0), y: tip.y + (Number(bone.oy) || 0) };
+  }
+  function boneTip(bone, bones = clipBones()) {
+    const root = boneRoot(bone, bones);
+    const radians = (Number(bone.angle) || 0) * Math.PI / 180;
+    const length = Number(bone.length) || 110;
+    return { x: root.x + Math.cos(radians) * length, y: root.y + Math.sin(radians) * length };
+  }
+  function boneSubtree(bone, bones = clipBones()) {
+    const ids = new Set([bone.id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      bones.forEach((item) => {
+        if (item.parent && ids.has(item.parent) && !ids.has(item.id)) {
+          ids.add(item.id);
+          grew = true;
+        }
+      });
+    }
+    return bones.filter((item) => ids.has(item.id));
+  }
+  function boneDistanceTo(location, bone, bones) {
+    const root = boneRoot(bone, bones);
+    const tip = boneTip(bone, bones);
+    const dx = tip.x - root.x;
+    const dy = tip.y - root.y;
+    const lengthSquared = dx * dx + dy * dy || 1;
+    let t = ((location.x - root.x) * dx + (location.y - root.y) * dy) / lengthSquared;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(location.x - (root.x + dx * t), location.y - (root.y + dy * t));
+  }
+  function hitTestBone(location) {
+    if (!bonesMode) return null;
+    const bones = clipBones();
+    for (let index = bones.length - 1; index >= 0; index -= 1) {
+      if (boneDistanceTo(location, bones[index], bones) <= 14) return bones[index];
+    }
+    return null;
+  }
+  function bonePointerAngle(bone, location) {
+    const root = boneRoot(bone);
+    return Math.atan2(location.y - root.y, location.x - root.x) * 180 / Math.PI;
+  }
+  function rotatePointAround(point, center, deltaDegrees) {
+    const radians = deltaDegrees * Math.PI / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    const dx = point.x - center.x;
+    const dy = point.y - center.y;
+    return { x: center.x + dx * cos - dy * sin, y: center.y + dx * sin + dy * cos };
+  }
+  function applyBoneRotation(bone, deltaDegrees) {
+    if (!Number.isFinite(deltaDegrees) || Math.abs(deltaDegrees) < 0.0001) return;
+    const bones = clipBones();
+    const subtree = boneSubtree(bone, bones);
+    const subtreeIds = new Set(subtree.map((item) => item.id));
+    subtree.forEach((item) => {
+      item.angle = Math.max(-360, Math.min(360, (Number(item.angle) || 0) + deltaDegrees));
+    });
+    const root = boneRoot(bone, bones);
+    const clip = editableBonesClip();
+    if (!clip) return;
+    getClipSublayers(clip).forEach((layer) => {
+      if (!layer.bind?.boneId || !subtreeIds.has(layer.bind.boneId)) return;
+      const value = normalizedTransform(transformAtFrame(layer, layerEvalFrame(layer)));
+      const canvasPoint = rotatePointAround({ x: W / 2 + value.x, y: H / 2 + value.y }, root, deltaDegrees);
+      const next = normalizedTransform({
+        ...value,
+        x: canvasPoint.x - W / 2,
+        y: canvasPoint.y - H / 2,
+        rotation: (value.rotation || 0) + deltaDegrees,
+      });
+      if (!Array.isArray(layer.keyframes)) layer.keyframes = [];
+      const poseFrame = layerEvalFrame(layer);
+      const existing = keyframeAtFrame(layer, poseFrame);
+      if (existing) Object.assign(existing, next);
+      else layer.keyframes.push({ frame: poseFrame, ...next });
+      layer.keyframes.sort((a, b) => a.frame - b.frame);
+    });
+  }
+  function drawBones() {
+    if (!bonesMode) return;
+    const bones = clipBones();
+    if (!bones.length) return;
+    const guide = $('#guideCanvas');
+    const guideContext = guide?.getContext('2d');
+    if (!guideContext) return;
+    guideContext.save();
+    guideContext.lineCap = 'round';
+    bones.forEach((bone) => {
+      const root = boneRoot(bone, bones);
+      const tip = boneTip(bone, bones);
+      const isActive = bone.id === activeBoneId;
+      guideContext.strokeStyle = isActive ? '#e9896e' : 'rgba(223, 222, 228, 0.85)';
+      guideContext.fillStyle = isActive ? '#e9896e' : '#8f8e99';
+      guideContext.lineWidth = isActive ? 4 : 3;
+      guideContext.beginPath();
+      guideContext.moveTo(root.x, root.y);
+      guideContext.lineTo(tip.x, tip.y);
+      guideContext.stroke();
+      guideContext.beginPath();
+      guideContext.arc(root.x, root.y, isActive ? 6 : 5, 0, Math.PI * 2);
+      guideContext.fill();
+      guideContext.beginPath();
+      guideContext.arc(tip.x, tip.y, isActive ? 5 : 4, 0, Math.PI * 2);
+      guideContext.fill();
+      if (isActive) {
+        guideContext.fillStyle = '#f4a58d';
+        guideContext.font = '700 11px sans-serif';
+        guideContext.fillText(bone.name, tip.x + 8, tip.y - 8);
+      }
+    });
+    guideContext.restore();
+  }
+  function syncWorkModeUI() {
+    const normalBtn = $('#modeNormalBtn');
+    const bonesBtn = $('#modeBonesBtn');
+    if (normalBtn) {
+      normalBtn.classList.toggle('active', !bonesMode);
+      normalBtn.setAttribute('aria-pressed', String(!bonesMode));
+    }
+    if (bonesBtn) {
+      bonesBtn.classList.toggle('active', bonesMode);
+      bonesBtn.setAttribute('aria-pressed', String(bonesMode));
+    }
+    const fab = $('#bonesFab');
+    const panel = $('#bonesFabPanel');
+    if (fab) {
+      fab.hidden = !bonesMode;
+      fab.setAttribute('aria-expanded', String(bonesMode && !!panel && !panel.hidden));
+    }
+  }
+  function setWorkMode(mode) {
+    const wantBones = mode === 'bones';
+    if (wantBones && !editableBonesClip()) {
+      notify('Abre un clip de animación en modo Fotogramas para usar Huesos');
+      return false;
+    }
+    if (bonesMode === wantBones) {
+      syncWorkModeUI();
+      return true;
+    }
+    bonesMode = wantBones;
+    if (!bonesMode) {
+      boneDrag = null;
+      boneMoveMode = false;
+      if (gestureMode === 'bone') gestureMode = 'none';
+      const panel = $('#bonesFabPanel');
+      if (panel) panel.hidden = true;
+    }
+    syncWorkModeUI();
+    syncBonesUI();
+    drawMain();
+    notify(wantBones ? 'Modo Huesos activo' : 'Modo Normal activo');
+    return true;
+  }
+  function toggleBonesPanel(force) {
+    const panel = $('#bonesFabPanel');
+    if (!panel || !bonesMode) return;
+    panel.hidden = typeof force === 'boolean' ? !force : !panel.hidden;
+    if (!panel.hidden) renderBonesPanel();
+    syncWorkModeUI();
+  }
+  function addBoneAt(parent) {
+    const clip = editableBonesClip();
+    if (!clip) {
+      notify('Abre un clip de animación en modo Fotogramas');
+      return null;
+    }
+    const bones = clipBones();
+    if (bones.length >= 64) {
+      notify('Máximo de huesos alcanzado');
+      return null;
+    }
+    const root = parent ? boneTip(parent, bones) : { x: W / 2, y: H / 2 };
+    pushHistory();
+    const bone = {
+      id: createId(),
+      name: `Hueso ${bones.length + 1}`,
+      parent: parent ? parent.id : '',
+      x: root.x,
+      y: root.y,
+      angle: parent ? Number(parent.angle) || 0 : -90,
+      length: 110,
+    };
+    bones.push(bone);
+    activeBoneId = bone.id;
+    syncBonesUI();
+    drawMain();
+    persist();
+    notify(`${bone.name} añadido${parent ? ` a ${parent.name}` : ''}`);
+    return bone;
+  }
+  function deleteBoneSubtree(bone) {
+    const clip = editableBonesClip();
+    if (!clip) return notify('Abre un clip de animación en modo Fotogramas');
+    const doomed = new Set(boneSubtree(bone).map((item) => item.id));
+    pushHistory();
+    clip.bones = clipBones().filter((item) => !doomed.has(item.id));
+    getClipSublayers(clip).forEach((layer) => {
+      if (layer.bind && doomed.has(layer.bind.boneId)) delete layer.bind;
+    });
+    if (doomed.has(activeBoneId)) activeBoneId = '';
+    syncBonesUI();
+    drawMain();
+    syncFrameData();
+    persist();
+    notify('Hueso eliminado con sus hijos');
+  }
+  function reparentBone(child, newParent) {
+    if (!child) return notify('Selecciona primero el hueso que quieres reubicar');
+    if (!newParent) return notify('Elige el nuevo padre en la jerarquía');
+    if (child.id === newParent.id) return notify('Un hueso no puede ser su propio padre');
+    const bones = clipBones();
+    if (boneSubtree(child, bones).some((item) => item.id === newParent.id)) {
+      return notify('Ese padre está dentro del subárbol: crearía un ciclo');
+    }
+    const world = boneRoot(child, bones);
+    pushHistory();
+    child.parent = newParent.id;
+    const parentTip = boneTip(newParent, bones);
+    // Conserva la posición visual: el desfase pasa a medirse desde la nueva punta.
+    child.ox = world.x - parentTip.x;
+    child.oy = world.y - parentTip.y;
+    syncBonesUI();
+    drawMain();
+    persist();
+    notify(`${child.name} ahora cuelga de ${newParent.name}`);
+  }
+  function makeBoneRoot(bone) {
+    if (!bone) return notify('Selecciona un hueso primero');
+    const world = boneRoot(bone);
+    pushHistory();
+    bone.parent = '';
+    bone.x = world.x;
+    bone.y = world.y;
+    delete bone.ox;
+    delete bone.oy;
+    syncBonesUI();
+    drawMain();
+    persist();
+    notify(`${bone.name} es ahora una raíz`);
+  }
+  function applyBoneTranslation(bone, dx, dy) {
+    if (!bone || (!dx && !dy)) return;
+    const bones = clipBones();
+    const parent = boneParent(bone, bones);
+    if (parent) {
+      bone.ox = Math.max(-4000, Math.min(4000, (Number(bone.ox) || 0) + dx));
+      bone.oy = Math.max(-4000, Math.min(4000, (Number(bone.oy) || 0) + dy));
+    } else {
+      bone.x = Math.max(-2000, Math.min(4000, (Number(bone.x) || 0) + dx));
+      bone.y = Math.max(-2000, Math.min(4000, (Number(bone.y) || 0) + dy));
+    }
+    // Las capas del subárbol comparten el mismo desplazamiento: la traslación
+    // se propaga de forma uniforme por toda la jerarquía.
+    const subtreeIds = new Set(boneSubtree(bone, bones).map((item) => item.id));
+    const clip = editableBonesClip();
+    if (!clip) return;
+    getClipSublayers(clip).forEach((layer) => {
+      if (!layer.bind?.boneId || !subtreeIds.has(layer.bind.boneId)) return;
+      const value = normalizedTransform(transformAtFrame(layer, layerEvalFrame(layer)));
+      const next = normalizedTransform({
+        ...value,
+        x: value.x + dx,
+        y: value.y + dy,
+      });
+      if (!Array.isArray(layer.keyframes)) layer.keyframes = [];
+      const poseFrame = layerEvalFrame(layer);
+      const existing = keyframeAtFrame(layer, poseFrame);
+      if (existing) Object.assign(existing, next);
+      else layer.keyframes.push({ frame: poseFrame, ...next });
+      layer.keyframes.sort((a, b) => a.frame - b.frame);
+    });
+  }
+  function toggleLayerBoneBinding(layer) {
+    const bone = activeBone();
+    if (!bone) return notify('Selecciona un hueso primero en la jerarquía');
+    const clip = editableBonesClip();
+    if (!clip) return notify('Abre un clip de animación en modo Fotogramas');
+    pushHistory();
+    if (layer.bind?.boneId === bone.id) {
+      delete layer.bind;
+      notify(`Capa “${layer.name}” suelta de ${bone.name}`);
+    } else {
+      layer.bind = { boneId: bone.id };
+      notify(`Capa “${layer.name}” adjuntada a ${bone.name}`);
+    }
+    drawMain();
+    syncFrameData();
+    persist();
+    renderBonesPanel();
+  }
+  function renderBonesPanel() {
+    const tree = $('#bonesTree');
+    if (tree) {
+      tree.innerHTML = '';
+      const bones = clipBones();
+      const buildRow = (bone, depth) => {
+        const row = document.createElement('div');
+        row.className = 'bones-tree-row';
+        if (bone.id === activeBoneId) row.classList.add('selected');
+        row.dataset.boneId = bone.id;
+        const label = document.createElement('button');
+        label.type = 'button';
+        label.className = 'bones-tree-label';
+        label.style.paddingLeft = `${6 + depth * 14}px`;
+        label.textContent = bone.name;
+        label.title = 'Seleccionar hueso';
+        row.appendChild(label);
+        const actions = document.createElement('span');
+        actions.className = 'bones-tree-actions';
+        ['child:Añadir hijo:＋', 'reparent:Poner el seleccionado bajo este:⤴', 'delete:Eliminar con sus hijos:✕'].forEach((spec) => {
+          const [action, title, glyph] = spec.split(':');
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.dataset.boneAction = action;
+          button.title = title;
+          button.textContent = glyph;
+          actions.appendChild(button);
+        });
+        row.appendChild(actions);
+        tree.appendChild(row);
+      };
+      if (!bones.length) {
+        const empty = document.createElement('p');
+        empty.className = 'bones-empty';
+        empty.textContent = 'Sin huesos todavía: usa “＋ Raíz” o “＋ Añadir”.';
+        tree.appendChild(empty);
+      } else {
+        const rendered = new Set();
+        const renderLevel = (parentId, depth) => {
+          bones.filter((item) => (item.parent || '') === parentId).forEach((bone) => {
+            if (rendered.has(bone.id)) return;
+            rendered.add(bone.id);
+            buildRow(bone, depth);
+            renderLevel(bone.id, depth + 1);
+          });
+        };
+        renderLevel('', 0);
+        // Hueos con padre inexistente: se muestran en vez de perderlos.
+        bones.forEach((bone) => {
+          if (rendered.has(bone.id)) return;
+          rendered.add(bone.id);
+          buildRow(bone, 0);
+        });
+      }
+    }
+    const layersList = $('#bonesLayersList');
+    if (layersList) {
+      layersList.innerHTML = '';
+      const clip = editableBonesClip();
+      const layers = clip ? getClipSublayers(clip) : [];
+      if (!layers.length) {
+        const empty = document.createElement('p');
+        empty.className = 'bones-empty';
+        empty.textContent = 'Sin capas en este clip.';
+        layersList.appendChild(empty);
+      } else {
+        const bones = clipBones();
+        layers.forEach((layer) => {
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'bones-layer-row';
+          const bound = layer.bind?.boneId ? bones.find((item) => item.id === layer.bind.boneId) : null;
+          row.classList.toggle('bound', !!bound);
+          const name = document.createElement('span');
+          name.className = 'bones-layer-name';
+          name.textContent = layer.name;
+          const bind = document.createElement('span');
+          bind.className = 'bones-layer-bind';
+          bind.textContent = bound ? `↔ ${bound.name}` : 'sin hueso';
+          row.append(name, bind);
+          row.addEventListener('click', () => toggleLayerBoneBinding(layer));
+          layersList.appendChild(row);
+        });
+      }
+    }
+    const moveBtn = $('#boneMoveToolBtn');
+    if (moveBtn) {
+      moveBtn.classList.toggle('active', boneMoveMode);
+      moveBtn.setAttribute('aria-pressed', String(boneMoveMode));
+    }
+    const note = $('#bonesHierarchyNote');
+    if (note) {
+      const selected = activeBone();
+      note.textContent = selected
+        ? `${selected.name} seleccionado · arrastra en el lienzo para ${boneMoveMode ? 'trasladarlo' : 'girarlo'}`
+        : 'Toca un hueso para seleccionarlo; reordena con los botones de cada fila.';
+    }
+  }
+  function syncBonesUI() {
+    syncWorkModeUI();
+    renderBonesPanel();
+  }
+  $('#modeNormalBtn').addEventListener('click', () => setWorkMode('normal'));
+  $('#modeBonesBtn').addEventListener('click', () => setWorkMode('bones'));
+  $('#bonesFab').addEventListener('click', () => toggleBonesPanel());
+  $('#bonesPanelClose').addEventListener('click', () => toggleBonesPanel(false));
+  $('#boneAddRootBtn').addEventListener('click', () => addBoneAt(null));
+  $('#boneAddChildBtn').addEventListener('click', () => {
+    const parent = activeBone();
+    if (!parent) return notify('Selecciona un hueso padre primero');
+    addBoneAt(parent);
+  });
+  $('#boneAddBtn').addEventListener('click', () => addBoneAt(activeBone()));
+  $('#boneDeleteBtn').addEventListener('click', () => {
+    const bone = activeBone();
+    if (!bone) return notify('Selecciona un hueso primero');
+    deleteBoneSubtree(bone);
+  });
+  $('#boneMoveToolBtn').addEventListener('click', () => {
+    boneMoveMode = !boneMoveMode;
+    renderBonesPanel();
+    notify(boneMoveMode ? 'Arrastrar un hueso ahora lo traslada' : 'Arrastrar un hueso ahora lo gira');
+  });
+  $('#bonesTree').addEventListener('click', (event) => {
+    const row = event.target.closest('.bones-tree-row');
+    if (!row) return;
+    const bone = clipBones().find((item) => item.id === row.dataset.boneId);
+    if (!bone) return;
+    const actionBtn = event.target.closest('[data-bone-action]');
+    if (actionBtn) {
+      const action = actionBtn.dataset.boneAction;
+      if (action === 'child') addBoneAt(bone);
+      else if (action === 'reparent') reparentBone(activeBone(), bone);
+      else if (action === 'delete') deleteBoneSubtree(bone);
+      return;
+    }
+    activeBoneId = bone.id;
+    syncBonesUI();
+    drawMain();
+  });
+  $('#bonesFabPanel').addEventListener('click', (event) => {
+    const nudge = event.target.closest('[data-nudge]');
+    if (!nudge) return;
+    const bone = activeBone();
+    if (!bone) return notify('Selecciona un hueso primero');
+    const step = 8;
+    const deltas = { up: [0, -step], down: [0, step], left: [-step, 0], right: [step, 0] };
+    const [dx, dy] = deltas[nudge.dataset.nudge] || [0, 0];
+    pushHistory();
+    applyBoneTranslation(bone, dx, dy);
+    drawMain();
+    syncFrameData();
+    persist();
+    notify(`${bone.name} movido`);
+  });
+
+  // ---- Herramienta Texto + importación de fuentes TTF/OTF ----------------
+  function syncTextFontOptions() {
+    const select = $('#textFontSelect');
+    if (!select) return;
+    const previous = select.value;
+    select.innerHTML = '';
+    [...SYSTEM_FONTS, ...importedFonts.map((font) => font.name)].forEach((family) => {
+      const option = document.createElement('option');
+      option.value = family;
+      option.textContent = importedFonts.some((font) => font.name === family) ? `${family} (importada)` : family;
+      select.append(option);
+    });
+    if ([...select.options].some((option) => option.value === previous)) select.value = previous;
+    const status = $('#textFontStatus');
+    if (status) status.textContent = importedFonts.length
+      ? `Fuentes del sistema · ${importedFonts.length} importada${importedFonts.length === 1 ? '' : 's'}`
+      : 'Fuentes del sistema';
+  }
+  async function registerImportedFont(font, save = true) {
+    if (!font?.name || typeof font.dataURL !== 'string') return false;
+    if (!importedFonts.some((item) => item.name === font.name)) {
+      importedFonts.push({ name: font.name, dataURL: font.dataURL });
+    }
+    if (typeof window.FontFace === 'function') {
+      try {
+        const face = new window.FontFace(font.name, `url(${font.dataURL})`);
+        await face.load();
+        document.fonts.add(face);
+      } catch (error) {
+        console.warn('No se pudo cargar la fuente importada', font.name, error);
+      }
+    }
+    if (save) {
+      try {
+        localStorage.setItem('cinnamon-fonts-v1', JSON.stringify(importedFonts));
+      } catch (error) {
+        notify('No se pudo guardar la fuente: almacenamiento lleno');
+        return false;
+      }
+    }
+    syncTextFontOptions();
+    return true;
+  }
+  (async function loadImportedFonts() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('cinnamon-fonts-v1') || '[]');
+      if (Array.isArray(saved)) {
+        for (const font of saved) await registerImportedFont(font, false);
+      }
+    } catch (error) { /* fuente opcional */ }
+    syncTextFontOptions();
+  })();
+  function textEntryAt(location) {
+    const entries = textsForFrame(current);
+    if (!entries.length) return null;
+    const context = art.getContext('2d');
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const entry = entries[index];
+      context.save();
+      context.font = `${entry.italic ? 'italic ' : ''}${entry.bold ? 'bold ' : ''}${Math.max(8, Number(entry.size) || 32)}px ${entry.font || 'sans-serif'}`;
+      const width = context.measureText(entry.text).width || 0;
+      context.restore();
+      const height = (Number(entry.size) || 32) * 1.25;
+      if (location.x >= entry.x - 6 && location.x <= entry.x + width + 6
+        && location.y >= entry.y - 6 && location.y <= entry.y + height) return entry;
+    }
+    return null;
+  }
+  function openTextEditor(target) {
+    const layer = editableTimelineLayer();
+    if (!layer) {
+      notify('Abre primero un clip de animación o referencia');
+      setTool('brush');
+      return;
+    }
+    const existing = target && target.id ? target : null;
+    textDraft = existing
+      ? { id: existing.id, frame: existing.frame, x: existing.x, y: existing.y }
+      : { id: null, frame: current, x: Math.max(0, Math.round(target?.x ?? 48)), y: Math.max(0, Math.round(target?.y ?? 48)) };
+    $('#textModalTitle').textContent = existing ? 'Editar texto' : 'Agregar texto';
+    $('#textInput').value = existing?.text ?? '';
+    $('#textSizeInput').value = String(existing?.size ?? 42);
+    $('#textColorInput').value = existing?.color ?? '#1b1c22';
+    syncTextFontOptions();
+    const fontSelect = $('#textFontSelect');
+    const wantedFont = existing?.font || 'sans-serif';
+    fontSelect.value = [...fontSelect.options].some((option) => option.value === wantedFont) ? wantedFont : 'sans-serif';
+    $('#deleteTextBtn').hidden = !existing;
+    $('#textModal').hidden = false;
+    setTimeout(() => $('#textInput').focus(), 40);
+  }
+  function closeTextEditor() {
+    $('#textModal').hidden = true;
+    textDraft = null;
+  }
+  function applyTextFromModal() {
+    const layer = editableTimelineLayer();
+    if (!layer || !textDraft) return closeTextEditor();
+    const text = $('#textInput').value;
+    if (!text.trim()) return notify('Escribe un texto o cancela');
+    const frame = textDraft.frame;
+    if (!Number.isInteger(frame) || frame < 0 || frame >= frames.length) {
+      closeTextEditor();
+      return notify('Fotograma no disponible');
+    }
+    const size = Math.max(8, Math.min(400, Number($('#textSizeInput').value) || 32));
+    const color = $('#textColorInput').value || '#1b1c22';
+    const font = $('#textFontSelect').value || 'sans-serif';
+    pushHistory();
+    ensureFrameTextBase(frame);
+    const list = activeLayerTexts(layer);
+    const existing = textDraft.id ? list.find((item) => item.id === textDraft.id) : null;
+    if (existing) {
+      Object.assign(existing, { text, size, color, font });
+    } else {
+      list.push({
+        id: createId(), frame, text, x: textDraft.x, y: textDraft.y,
+        size, color, font, bold: false, italic: false,
+      });
+    }
+    redrawFrameDisplay(frame);
+    closeTextEditor();
+    drawMain();
+    syncFrameData();
+    persist();
+    notify('Texto aplicado');
+  }
+  function deleteTextFromModal() {
+    const layer = editableTimelineLayer();
+    if (!layer || !textDraft?.id) return closeTextEditor();
+    const frame = textDraft.frame;
+    pushHistory();
+    const list = activeLayerTexts(layer);
+    const index = list.findIndex((item) => item.id === textDraft.id);
+    if (index >= 0) list.splice(index, 1);
+    if (frame >= 0 && frame < frames.length) {
+      redrawFrameDisplay(frame);
+      if (!textsForFrame(frame, layer).length) frameTextBases[frame] = null;
+    }
+    closeTextEditor();
+    drawMain();
+    syncFrameData();
+    persist();
+    notify('Texto eliminado');
+  }
+  $('#closeTextModal').addEventListener('click', closeTextEditor);
+  $('#cancelTextBtn').addEventListener('click', closeTextEditor);
+  $('#applyTextBtn').addEventListener('click', applyTextFromModal);
+  $('#deleteTextBtn').addEventListener('click', deleteTextFromModal);
+  $('#textModal').addEventListener('click', (event) => {
+    if (event.target === $('#textModal')) closeTextEditor();
+  });
+  $('#importFontBtn').addEventListener('click', () => $('#fontFileInput').click());
+  $('#fontFileInput').addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!/\.(ttf|otf|woff2?|ttc)$/i.test(file.name)) return notify('Formato no soportado: usa TTF, OTF o WOFF');
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const baseName = file.name.replace(/\.[^.]+$/, '').replace(/[^\w \-ÁÉÍÓÚáéíóúñÑ]/g, '').trim().slice(0, 40) || 'Fuente importada';
+      const ok = await registerImportedFont({ name: baseName, dataURL: String(reader.result) });
+      if (ok) notify(`Fuente “${baseName}” instalada`);
+    };
+    reader.onerror = () => notify('No se pudo leer el archivo de fuente');
+    reader.readAsDataURL(file);
+  });
   $('#stageWrap').addEventListener('pointerdown', (event) => {
     if (isPlaying || event.target.closest('button,input,canvas:not(#artCanvas)')) return;
     const location = point(event);
@@ -3955,6 +5537,41 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const editableLayer = timelineMode === 'frames' && isEditableClip(activeClip()) ? activeSublayer() : null;
     if (insideCanvas && editableLayer?.locked && !navigationMode && tool !== 'eyedropper') {
       notify(`${editableLayer.name} está bloqueada; desbloquéala para editar`);
+      return;
+    }
+    if (bonesMode && insideCanvas && !navigationMode) {
+      $('#stageWrap').setPointerCapture(event.pointerId);
+      activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      const bone = hitTestBone(location);
+      if (bone) {
+        activeBoneId = bone.id;
+        gestureMode = 'bone';
+        boneDrag = {
+          boneId: bone.id,
+          mode: boneMoveMode ? 'move' : 'rotate',
+          lastAngle: bonePointerAngle(bone, location),
+          lastX: location.x,
+          lastY: location.y,
+          history: false,
+        };
+        syncBonesUI();
+        drawMain();
+        return;
+      }
+      // En modo huesos el lienzo no dibuja: evita trazos accidentales.
+      return;
+    }
+    if (insideCanvas && tool === 'text' && !navigationMode) {
+      if (!editableLayer) {
+        notify('Abre un clip de animación o referencia para editar texto');
+        return;
+      }
+      if (editableLayer.kind !== 'text') {
+        notify('Esta es una capa normal: crea una capa de texto desde Capas → ＋ Texto para escribir y editar texto');
+        return;
+      }
+      gestureMode = 'none';
+      openTextEditor(textEntryAt(location) || { x: location.x, y: location.y });
       return;
     }
     const canTransform = tool === 'moveFrame'
@@ -3978,6 +5595,23 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       applyCameraView();
       return;
     }
+    // La regla guía captura el arrastre antes que el pincel: moverla, girarla
+    // o redimensionarla nunca debe pintar sobre el fotograma.
+    if (!navigationMode && insideCanvas) {
+      const guideHit = hitTestRulerGuide(location);
+      if (guideHit) {
+        gestureMode = 'guide';
+        guideDrag = {
+          mode: guideHit,
+          startX: location.x,
+          startY: location.y,
+          line: { ...rulerGuide.line },
+          circle: { ...rulerGuide.circle },
+        };
+        showGestureHud(rulerGuide.locked ? 'REGLA · bloqueada' : 'REGLA · agarre central para mover · extremos para girar o cambiar tamaño');
+        return;
+      }
+    }
     if (tool === 'moveFrame') {
       beginFrameTransform(event);
       return;
@@ -3996,6 +5630,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (tool === 'fill') {
       gestureMode = 'fill';
       fillAt(location);
+      return;
+    }
+    if (tool === 'eraser' && activeAlphaLock()) {
+      // Con Alpha Lock el borrador no puede crear transparencia: se bloquea
+      // explícitamente en lugar de ignorar el toque en silencio.
+      notify('Alpha Lock activo: el borrador no puede modificar la transparencia');
       return;
     }
     gestureMode = 'draw';
@@ -4018,19 +5658,74 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       updateFrameTransform(event);
       return;
     }
+    if (gestureMode === 'guide' && guideDrag && activePointers.has(event.pointerId)) {
+      updateRulerGuideDrag(point(event));
+      return;
+    }
+    if (gestureMode === 'bone' && boneDrag && activePointers.has(event.pointerId)) {
+      const bone = clipBones().find((item) => item.id === boneDrag.boneId);
+      if (!bone) {
+        boneDrag = null;
+        gestureMode = 'none';
+        return;
+      }
+      if (boneDrag.mode === 'move') {
+        const now = point(event);
+        const dx = now.x - (boneDrag.lastX ?? now.x);
+        const dy = now.y - (boneDrag.lastY ?? now.y);
+        boneDrag.lastX = now.x;
+        boneDrag.lastY = now.y;
+        if (dx || dy) {
+          if (!boneDrag.history) {
+            pushHistory();
+            boneDrag.history = true;
+          }
+          applyBoneTranslation(bone, dx, dy);
+          drawMain();
+        }
+        return;
+      }
+      const angle = bonePointerAngle(bone, point(event));
+      const delta = angle - boneDrag.lastAngle;
+      boneDrag.lastAngle = angle;
+      if (Math.abs(delta) > 0.001) {
+        if (!boneDrag.history) {
+          pushHistory();
+          boneDrag.history = true;
+        }
+        applyBoneRotation(bone, delta);
+        drawMain();
+      }
+      return;
+    }
     if (!drawing || drawPointerId !== event.pointerId) return;
     const rawLocation = point(event);
     if (tool === 'brush' || tool === 'eraser') {
       const factor = tool === 'brush' ? smoothing * 0.82 : 0;
-      const location = {
+      let location = {
         x: previousPoint.x + (rawLocation.x - previousPoint.x) * (1 - factor),
         y: previousPoint.y + (rawLocation.y - previousPoint.y) * (1 - factor),
       };
+      if (guideShouldSnapTool()) location = snapPointToGuide(location);
       drawSegment(previousPoint, location);
       if (tool === 'brush') flushStrokePreview();
+      else if (tool === 'eraser' && frameHasEditableTexts(current)) previewTextFrame();
+      previousPoint = location;
+    } else if (tool === 'smudge') {
+      let location = {
+        x: previousPoint.x + (rawLocation.x - previousPoint.x) * 0.5,
+        y: previousPoint.y + (rawLocation.y - previousPoint.y) * 0.5,
+      };
+      if (guideShouldSnapTool()) location = snapPointToGuide(location);
+      if (frameHasEditableTexts(current)) {
+        smudgeAt(previousPoint, location, strokeBase.getContext('2d'), strokeBase);
+        previewTextFrame();
+      } else {
+        smudgeAt(previousPoint, location);
+      }
       previousPoint = location;
     } else {
-      renderShape(rawLocation);
+      renderShape(guideShouldSnapTool() ? snapPointToGuide(rawLocation) : rawLocation);
     }
   });
   function endDraw(event) {
@@ -4038,13 +5733,21 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     drawing = false;
     drawPointerId = null;
     if (tool === 'shape') {
-      renderShape(point(event));
-      ctx.drawImage(preview, 0, 0);
+      renderShape(guideShouldSnapTool() ? snapPointToGuide(point(event)) : point(event));
+      if (activeAlphaLock() && strokeBase) ctx.drawImage(maskedByFrameAlpha(preview, strokeBase), 0, 0);
+      else ctx.drawImage(preview, 0, 0);
       pctx.clearRect(0, 0, W, H);
     } else {
-      const last = point(event);
-      if (Math.hypot(last.x - previousPoint.x, last.y - previousPoint.y) > 0.5) drawSegment(previousPoint, last);
+      let last = point(event);
+      if (guideShouldSnapTool()) last = snapPointToGuide(last);
+      if (Math.hypot(last.x - previousPoint.x, last.y - previousPoint.y) > 0.5) {
+        if (tool === 'smudge') {
+          if (frameHasEditableTexts(current)) smudgeAt(previousPoint, last, strokeBase.getContext('2d'), strokeBase);
+          else smudgeAt(previousPoint, last);
+        } else drawSegment(previousPoint, last);
+      }
       if (tool === 'brush') flushStrokePreview();
+      else if (tool === 'eraser' && frameHasEditableTexts(current)) previewTextFrame();
     }
     commitCanvasToCurrentFrame();
     drawMain();
@@ -4058,11 +5761,31 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   function endPointer(event) {
     const wasPinching = gestureMode === 'pinch';
+    if (gestureMode === 'bone') {
+      const posed = !!boneDrag?.history;
+      const moved = boneDrag?.mode === 'move';
+      boneDrag = null;
+      gestureMode = 'none';
+      activePointers.delete(event.pointerId);
+      if (posed) {
+        syncFrameData();
+        persist();
+        notify(moved ? 'Posición registrada en el fotograma' : 'Pose registrada en el fotograma');
+      }
+      return;
+    }
     if (gestureMode === 'transform' && frameTransformState?.pointerId === event.pointerId) {
       if (event.type === 'pointercancel') cancelFrameTransform();
       else finishFrameTransform(event);
       activePointers.delete(event.pointerId);
       if (activePointers.size === 0) gestureMode = 'none';
+      return;
+    }
+    if (gestureMode === 'guide') {
+      gestureMode = 'none';
+      guideDrag = null;
+      activePointers.delete(event.pointerId);
+      if (activePointers.size === 0) $('#gestureHud').classList.remove('visible');
       return;
     }
     activePointers.delete(event.pointerId);
@@ -4180,6 +5903,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#colorSwatch span').style.background = color;
     $('#selectedColorChip').style.background = color;
     $('#verticalColorChip').style.background = color;
+    $('#topColorChip').style.background = color;
     updateBrushPreview();
     if (!$('#colorModal').hidden) drawSaturationValue();
     if (remember) rememberColor(color);
@@ -4486,6 +6210,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (event.target.id === 'sublayersModal') event.currentTarget.hidden = true;
   });
   $('#addSublayerBtn').addEventListener('click', addSublayer);
+  $('#addTextLayerBtn').addEventListener('click', addTextLayer);
   $('#sublayersList').addEventListener('click', (event) => {
     const actionButton = event.target.closest('[data-sublayer-action]');
     if (!actionButton) return;
@@ -4510,6 +6235,23 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     else if (action === 'down') moveSublayer(id, -1);
     else if (action === 'rename') renameSublayer(id);
     else if (action === 'delete') removeSublayer(id);
+    else if (action === 'setMode') {
+      const mode = actionButton.dataset.layerMode === 'free' ? 'free' : 'frames';
+      if ((layer.animationMode || 'frames') === mode) return;
+      pushHistory();
+      layer.animationMode = mode;
+      if (layer.id === activeSublayerId) {
+        framePlaybackCursor = sublayerFrameStartTime(activeClip(), layer, current);
+        freeSelectedFrame = null;
+        syncFrameData();
+        drawMain();
+      }
+      renderSublayers();
+      persist();
+      notify(mode === 'free'
+        ? `${layer.name}: Modo Libre — línea continua con claves en posiciones libres`
+        : `${layer.name}: Frame by Frame — fotogramas independientes`);
+    }
   });
   $('#sublayersList').addEventListener('input', (event) => {
     const input = event.target.closest('[data-sublayer-opacity]');
@@ -4562,7 +6304,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       return;
     }
     const layer = activeSublayer();
-    if (layer?.keyframes?.some((keyframe) => keyframe.frame === current)) deleteCurrentKeyframe();
+    if (keyframeAtFrame(layer, layerEvalFrame(layer))) deleteCurrentKeyframe();
     else saveCurrentKeyframe();
   });
   $('#jumpStartBtn').addEventListener('click', () => {
@@ -4582,7 +6324,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       seekClipEditorTo(endFrame);
       viewport.scrollLeft = Math.max(0, timelinePad() + endFrame * timelineUnit() - viewport.clientWidth + 64);
     } else {
-      selectFrame(frames.length - 1);
+      const clip = activeClip();
+      const layer = isEditableClip(clip) ? activeSublayer(clip) : null;
+      if (layerIsFreeLayer(layer)) seekFreeTime(freeTrackSpanFrames(clip, layer));
+      else selectFrame(frames.length - 1);
       viewport.scrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
     }
   });
@@ -4934,6 +6679,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   window.addEventListener('pointerup', (event) => {
     if (stretchGripDragState && stretchGripDragState.pointerId === event.pointerId) {
       stretchGripDragState = null;
+      // Al soltar el tirador el navegador puede emitir un clic sobre la celda
+      // que quedó debajo del puntero: se ignora para no cambiar la selección
+      // ni cerrar la barra de estirar sin una pulsación deliberada.
+      lastGripDragEnd = Date.now();
       syncFrameData();
       persist();
       return;
@@ -5200,6 +6949,38 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const enabled = $('#canvasGrid').classList.toggle('visible');
     event.currentTarget.classList.toggle('active', enabled);
   });
+  $('#rulerToggle').addEventListener('click', toggleRulerGuide);
+  $('#rulerTypeBtn').addEventListener('click', () => {
+    rulerGuide.type = rulerGuide.type === 'line' ? 'circle' : 'line';
+    defaultRulerGuide(rulerGuide.type);
+    drawRulerGuide();
+    syncRulerGuideUI();
+    notify(rulerGuide.type === 'line' ? 'Regla recta · el trazo se ajusta a la línea' : 'Regla circular · el trazo se ajusta al círculo');
+  });
+  $('#rulerLockBtn').addEventListener('click', () => {
+    rulerGuide.locked = !rulerGuide.locked;
+    guideDrag = null;
+    drawRulerGuide();
+    syncRulerGuideUI();
+    notify(rulerGuide.locked ? 'Regla bloqueada · el trazo sigue ajustándose' : 'Regla desbloqueada');
+  });
+  $('#rulerVisibleBtn').addEventListener('click', () => {
+    rulerGuide.visible = !rulerGuide.visible;
+    drawRulerGuide();
+    syncRulerGuideUI();
+    notify(rulerGuide.visible ? 'Regla visible · el trazo se ajusta a la guía' : 'Regla oculta · el trazo ya no se ajusta');
+  });
+  $('#rulerClearBtn').addEventListener('click', () => setRulerGuideActive(false));
+  $('#alphaLockBtn').addEventListener('click', () => {
+    const layer = editableTimelineLayer();
+    if (!layer) return notify('Alpha Lock solo funciona en capas de dibujo');
+    layer.alphaLock = !layer.alphaLock;
+    updateFrameEditorControls();
+    persist();
+    notify(layer.alphaLock
+      ? 'Alpha Lock activo: la transparencia de la capa está protegida'
+      : 'Alpha Lock desactivado');
+  });
   function applyCameraCrop(frameNumber) {
     const stage = $('#canvasStage');
     const cameraClip = activeCameraAt(frameNumber);
@@ -5304,7 +7085,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         const frameIndex = sublayerFrameIndexAtTime(clip, layer, localTime);
         const image = await waitForImage(layerFrames[frameIndex]);
         if (!image) continue;
-        const layerTransform = transformAtFrame(layer, frameIndex);
+        // En Modo Libre la transformación se evalúa en tiempo continuo
+        // (keyframes fraccionarios), no en el índice entero del fotograma.
+        const layerTransform = transformAtFrame(layer, layerIsFreeLayer(layer) ? localTime : frameIndex);
         const motionTransform = motionTransformForLayer(clip, layer, frameNumber);
         drawTransformedImage(context, image, composeTransforms(layerTransform, motionTransform),
           Math.max(0, Math.min(1, Number(layer.opacity) || 0)));
@@ -5410,7 +7193,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (layer) layer.current = current;
     }
     const exposure = layer ? getSublayerDurations(selected, layer)[current] || 1 : 1;
-    $('#frameStatus').textContent = `${layer ? `${layer.name} · ` : ''}Fotograma ${current + 1} de ${frames.length} · ${exposure}f`;
+    $('#frameStatus').textContent = layerIsFreeLayer(layer)
+      ? `${layer ? `${layer.name} · ` : ''}${(framePlaybackCursor / fps).toFixed(2)}s · Modo Libre`
+      : `${layer ? `${layer.name} · ` : ''}Fotograma ${current + 1} de ${frames.length} · ${exposure}f`;
     framesRow.querySelectorAll('.frame-cell').forEach((cell, index) => cell.classList.toggle('selected', index === current));
     setPlayheadPosition(framePlaybackCursor, 'frames');
     updateFrameEditorControls();
@@ -5718,7 +7503,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     return {
       format: 'lig-animation-project', version: 1, id: activeProjectId, name: projectName,
       width: W, height: H, fps, current, fillTolerance, activeClipId, activeSublayerId, stretchFrameEnabled: true,
-      brush: { size, opacity, smoothing, tip: brushTip, color, style: brushStyle }, frames: frames.map(frameData),
+      brush: { size, opacity, smoothing, tip: brushTip, color, style: brushStyle }, frames: serializeFrames(),
       clips: clips.map(cloneClipRecord),
       resourceGroups: cloneResourceGroups(resourceGroups),
     };
@@ -5875,6 +7660,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     syncBetaSettings();
     $('#projectSettingsModal').hidden = false;
   });
+  $('#topSettingsBtn').addEventListener('click', () => {
+    settingsOpenedFromHome = false;
+    syncBetaSettings();
+    $('#projectSettingsModal').hidden = false;
+  });
+  $('#topColorBtn').addEventListener('click', openColorPicker);
   $('#onionSettingsEnabled').addEventListener('change', (event) => { betaPreferences.onionEnabled = event.target.checked; saveBetaSettings(); });
   $('#onionCount').addEventListener('input', (event) => { betaPreferences.onionFrames = Math.max(1, Math.min(3, Number(event.target.value) || 1)); saveBetaSettings(); });
   $('#onionOpacity').addEventListener('input', (event) => { betaPreferences.onionOpacity = Math.max(5, Math.min(50, Number(event.target.value) || 18)); saveBetaSettings(); });
@@ -5937,7 +7728,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (isEditableClip(loadedClip)) {
       const layer = activeSublayer(loadedClip);
       const savedFrames = getSublayerFrames(loadedClip, layer);
-      frames = await Promise.all(savedFrames.map(restoreData));
+      frames = await restoreFrameList(savedFrames);
+      composeLayerTexts(layer);
       if (!frames.length) frames = [blankFrame()];
       current = Math.max(0, Math.min(Number(layer.current ?? loadedClip.current) || 0, frames.length - 1));
     }
@@ -6180,7 +7972,18 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     selectedStretchFrames = new Set(state.selectedStretchFrames || [current]);
     lastFrameAnchor = current;
     if (layer) {
-      setSublayerFrames(clip, layer, frames.map(frameData));
+      if (state.animationMode) layer.animationMode = state.animationMode;
+      if (Array.isArray(state.texts)) layer.texts = state.texts.map((entry) => ({ ...entry }));
+      if (Array.isArray(state.frameBases)) {
+        frameTextBases = state.frameBases.map((base) => (base ? base : null));
+      }
+      if (Array.isArray(state.bones) && isEditableClip(clip)) clip.bones = state.bones.map((bone) => ({ ...bone }));
+      if ('bind' in state) {
+        if (state.bind) layer.bind = { ...state.bind };
+        else delete layer.bind;
+      }
+      if (activeBoneId && !(clip.bones || []).some((bone) => bone.id === activeBoneId)) activeBoneId = '';
+      setSublayerFrames(clip, layer, serializeFrames());
       if (Array.isArray(state.frameDurationSeconds)) setSublayerDurationsFromSeconds(clip, layer, state.frameDurationSeconds, fps);
       else if (Array.isArray(state.frameDurations)) setSublayerDurations(clip, layer, state.frameDurations);
       layer.keyframes = (state.keyframes || []).map((keyframe) => ({ ...keyframe }));
@@ -6535,6 +8338,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (!$('#imagePlacementModal').hidden) closeImagePlacement(false);
       $('#shapeMenu').hidden = true;
       $('#exportMenu').hidden = true;
+      if (bonesMode) setWorkMode('normal');
       setFrameActionsMenu(false);
       if (activeStretchBarFrame !== null) {
         activeStretchBarFrame = null;
@@ -6586,12 +8390,15 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const key = event.key.toLowerCase();
     if (key === 'b') setTool('brush');
     if (key === 'e') setTool('eraser');
+    if (key === 's') setTool('smudge');
     if (key === 'i') $('#imageInput').click();
     if (key === 'l') { setShapeType('line'); setTool('shape'); }
     if (key === 'r') { setShapeType('rectangle'); setTool('shape'); }
     if (key === 'o') { setShapeType('ellipse'); setTool('shape'); }
     if (key === 'm') setTool('moveFrame');
+    if (key === 't') setTool('text');
     if (key === 'v') setNavigationMode(!navigationMode);
+    if (key === 'g') toggleRulerGuide();
   });
   document.addEventListener('keyup', (event) => {
     if (event.code === 'Space') spaceDown = false;
@@ -6602,25 +8409,52 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const dataFrameLimit = timelineFrameLimit(dataFps);
     const types = new Set(['animation', 'motion', 'video', 'camera', 'background', 'reference', 'audio']);
     const validFrames = (value) => Array.isArray(value)
-      ? value.filter((frame) => typeof frame === 'string' && frame.startsWith('data:image/')).slice(0, MAX_DRAWING_FRAMES) : [];
+      ? value.filter((frame) => (typeof frame === 'string' && frame.startsWith('data:image/'))
+        || (frame && typeof frame === 'object' && typeof frame.image === 'string' && frame.image.startsWith('data:image/')))
+        .slice(0, MAX_DRAWING_FRAMES) : [];
+    const normalizedTexts = (texts, frameCount) => (Array.isArray(texts) ? texts : [])
+      .map((entry) => {
+        if (!entry || typeof entry !== 'object') return null;
+        const frame = Number(entry.frame);
+        if (!Number.isInteger(frame) || frame < 0 || frame >= frameCount) return null;
+        return {
+          id: typeof entry.id === 'string' && entry.id ? entry.id : createId(),
+          frame,
+          text: String(entry.text ?? '').slice(0, 2000),
+          x: Number(entry.x) || 0,
+          y: Number(entry.y) || 0,
+          size: Math.min(400, Math.max(8, Number(entry.size) || 32)),
+          color: /^#[0-9a-f]{6}$/i.test(entry.color || '') ? entry.color : '#1b1c22',
+          font: typeof entry.font === 'string' && entry.font ? entry.font.slice(0, 80) : 'sans-serif',
+          bold: !!entry.bold,
+          italic: !!entry.italic,
+        };
+      })
+      .filter(Boolean);
     const normalizedDurations = (saved, count) => normalizeFrameDurations(saved, count, dataFrameLimit);
     const normalizedDurationSeconds = (saved, frameDurations, sourceFps) => Array.from({ length: frameDurations.length }, (_, index) => {
       const value = Number(saved?.[index]);
       return Number.isFinite(value) && value > 0 ? value : frameDurations[index] / Math.max(1, sourceFps);
     });
-    const normalizedKeyframes = (saved, maxFrame, stableSeconds = false, maxSeconds = Infinity) => (Array.isArray(saved) ? saved : [])
+    const KEYFRAME_EASES = ['linear', 'easeIn', 'easeOut', 'easeInOut'];
+    const normalizedKeyframes = (saved, maxFrame, stableSeconds = false, maxSeconds = Infinity, allowFractional = false) => (Array.isArray(saved) ? saved : [])
       .filter((keyframe) => keyframe && (Number.isFinite(Number(keyframe.frame))
         || (stableSeconds && Number.isFinite(Number(keyframe.time)))))
       .map((keyframe) => {
+        const ease = KEYFRAME_EASES.includes(keyframe.ease) ? { ease: keyframe.ease } : {};
         if (stableSeconds) {
           const legacyTime = Math.max(0, Number(keyframe.frame) || 0) / dataFps;
           const time = Math.max(0, Math.min(maxSeconds,
             Number.isFinite(Number(keyframe.time)) ? Number(keyframe.time) : legacyTime));
-          return { frame: Math.max(0, Math.min(maxFrame, time * dataFps)), time, ...normalizedTransform(keyframe) };
+          return { frame: Math.max(0, Math.min(maxFrame, time * dataFps)), time, ...normalizedTransform(keyframe), ...ease };
         }
+        const rawFrame = Math.max(0, Number(keyframe.frame) || 0);
         return {
-          frame: Math.max(0, Math.min(maxFrame, Math.floor(Number(keyframe.frame)))),
+          // El Modo Libre guarda posiciones fraccionarias (p. ej. 1.25f);
+          // el tradicional mantiene el índice entero de fotograma.
+          frame: Math.max(0, Math.min(maxFrame, allowFractional ? rawFrame : Math.floor(rawFrame))),
           ...normalizedTransform(keyframe),
+          ...ease,
         };
       })
       .sort((a, b) => a.frame - b.frame);
@@ -6660,6 +8494,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         const layerDurations = isBase ? baseDurations : normalizedDurations(rawLayer.frameDurations, layerFrames.length);
         const layerDurationSeconds = isBase ? baseDurationSeconds
           : normalizedDurationSeconds(rawLayer.frameDurationSeconds, layerDurations, dataFps);
+        const layerIsFree = rawLayer.animationMode === 'free';
         const normalizedLayer = {
           id: layerId,
           type: clip.type,
@@ -6667,9 +8502,20 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
           current: Math.max(0, Math.min(Number(rawLayer.current) || 0, Math.max(0, layerFrames.length - 1))),
           visible: rawLayer.visible !== false,
           locked: rawLayer.locked === true,
+          alphaLock: rawLayer.alphaLock === true,
           opacity: Number.isFinite(Number(rawLayer.opacity)) ? Math.max(0, Math.min(1, Number(rawLayer.opacity))) : 1,
-          keyframes: normalizedKeyframes(rawLayer.keyframes, Math.max(0, layerFrames.length - 1)),
+          // Las claves del Modo Libre viven en el eje de tiempo del clip
+          // (fraccionarias), no atadas al número de fotogramas de la capa.
+          keyframes: normalizedKeyframes(rawLayer.keyframes,
+            layerIsFree ? dataFrameLimit - 1 : Math.max(0, layerFrames.length - 1),
+            false, Infinity, layerIsFree),
+          texts: normalizedTexts(rawLayer.texts, Math.max(1, layerFrames.length)),
         };
+        if (rawLayer.kind === 'text') normalizedLayer.kind = 'text';
+        if (layerIsFree) normalizedLayer.animationMode = 'free';
+        if (rawLayer.bind && typeof rawLayer.bind.boneId === 'string' && rawLayer.bind.boneId) {
+          normalizedLayer.bind = { boneId: rawLayer.bind.boneId };
+        }
         normalizedLayer.frameDurations = layerDurations;
         if (!isBase) {
           normalizedLayer.frames = layerFrames;
@@ -6729,6 +8575,20 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         normalizedClip.baseSublayerId = finalBaseId;
         normalizedClip.activeSublayerId = sublayers.some((layer) => layer.id === clip.activeSublayerId) ? clip.activeSublayerId : finalBaseId;
         normalizedClip.sublayers = sublayers;
+        // Esqueleto (beta): cadena de huesos con jerarquía.
+        const savedBones = Array.isArray(clip.bones) ? clip.bones.filter((bone) => bone && typeof bone === 'object') : [];
+        const boneIds = new Set(savedBones.map((bone) => (typeof bone.id === 'string' && bone.id ? bone.id : '')).filter(Boolean));
+        normalizedClip.bones = savedBones.slice(0, 64).map((bone, boneIndex) => ({
+          id: typeof bone.id === 'string' && bone.id ? bone.id : createId(),
+          name: typeof bone.name === 'string' && bone.name.trim() ? bone.name.trim().slice(0, 40) : `Hueso ${boneIndex + 1}`,
+          parent: typeof bone.parent === 'string' && boneIds.has(bone.parent) ? bone.parent : '',
+          x: Math.max(-2000, Math.min(4000, Number(bone.x) || 0)),
+          y: Math.max(-2000, Math.min(4000, Number(bone.y) || 0)),
+          ox: Math.max(-4000, Math.min(4000, Number(bone.ox) || 0)),
+          oy: Math.max(-4000, Math.min(4000, Number(bone.oy) || 0)),
+          angle: Math.max(-360, Math.min(360, Number(bone.angle) || 0)),
+          length: Math.max(10, Math.min(600, Number(bone.length) || 110)),
+        }));
         if (clip.type === 'reference') normalizedClip.opacity = Math.max(0.05, Math.min(1, Number(clip.opacity) || 0.26));
       }
       if (isMotion) {
@@ -6860,7 +8720,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (isEditableClip(startupClip)) {
       const layer = activeSublayer(startupClip);
       const savedFrames = getSublayerFrames(startupClip, layer);
-      frames = await Promise.all(savedFrames.map(restoreData));
+      frames = await restoreFrameList(savedFrames);
+      composeLayerTexts(layer);
       if (!frames.length) frames = [blankFrame()];
       current = Math.max(0, Math.min(Number(layer.current ?? startupClip.current) || 0, frames.length - 1));
     }

@@ -17,11 +17,21 @@ La biblioteca de proyectos tiene una nueva capa visual y una cabecera React en `
 
 La cabecera usa Lucide y Framer Motion y respeta la preferencia de movimiento reducido. Tailwind está configurado sin preflight para no alterar los estilos existentes. Ejecuta `npm run typecheck` para comprobar TypeScript.
 
-## 0.7.0-beta.1 · avance en desarrollo
+## 0.7.0-beta.2 · avance en desarrollo
 
-Esta versión es **beta incompleta**, no una versión estable. Añade una pipeta que toma el color de la capa activa (un píxel transparente no cambia el color), círculos y polígonos regulares de seis lados al menú de formas, y mayor separación entre filas en la galería. La pipeta se usa dentro del editor de fotogramas; no muestrea la composición completa. El círculo y el polígono se trazan desde el centro hacia fuera.
+Esta versión es **beta**, no una versión estable: la validación en dispositivo físico y el APK siguen pendientes. Incluye hasta ahora:
 
-Siguen pendientes Alpha Lock, texto y fuentes importadas, nuevos motores de pincel (incluidos acuarela, carboncillo y pixel art), difuminado/mezcla y Bones. La migración del editor y sus diálogos a React también sigue pendiente. No deben considerarse validados hasta implementar y probar estas funciones, especialmente en Android físico. Se conserva el formato y la clave de almacenamiento existentes.
+- **Regla guía estilo ibisPaint**: recta o círculo que se coloca, mueve, bloquea y oculta (tecla `G`); el trazo de pincel, borrador, difuminado y formas se ajusta de verdad a la guía, que solo se ve en el lienzo y nunca se exporta.
+- **Selección estable tras alargar exposiciones**: el cabezal vuelve al fotograma correcto tras estirar, seleccionar, copiar, pegar y deshacer (arreglos con pruebas de regresión).
+- **Alpha Lock real** en la capa activa: el trazo y las formas respetan la transparencia previa, el relleno no entra en píxeles transparentes y el borrador queda bloqueado con aviso.
+- **Pinceles diferenciados**: lápiz, tinta, acuarela, carboncillo, marcador y pixel art con motores propios, además de los existentes (los beta siguen tras el interruptor de funciones beta).
+- **Difuminar** (tecla `S`): arrastra y mezcla los píxeles bajo el trazo; la opacidad controla la fuerza.
+- **Texto editable por capas de texto** (tecla `T`): la capa de texto es un tipo especial de capa (botón **Texto** en el panel de Capas) y cada una se mueve, rota, escala y edita con la herramienta Texto; intentarlo desde una capa normal muestra un aviso que explica cómo crear una. Cada capa de texto elige su modo de animación — **Frame by Frame** (fotogramas independientes) o **Modo Libre** (línea de tiempo continua estilo Alight Motion: claves en posiciones de tiempo libres, propiedades X/Y/escala/rotación/opacidad, suavizado lineal/acelerar/frenar/suave e interpolación al reproducir) — guardado por capa, sin afectar a las demás. Importación de fuentes TTF/OTF/WOFF incluida.
+- **Huesos completo** (ya sin etiqueta beta): conmutador **Normal/Huesos** en la barra superior; en modo Huesos aparece una bolita flotante que abre un panel con **Jerarquía** (árbol para añadir huesos, reubicar y borrar subárboles), **Capas** (adjuntar y soltar capas por toque), **Herramientas** (añadir, modo mover, eliminar) y **Mover** (desplazamientos que arrastran también las capas adjuntas respetando la jerarquía). La pose sigue registrándose como fotograma clave.
+- **Layout sin espacios vacíos ni recortes**: la galería desplaza su propia lista con cualquier número de filas, Configuración es deslizable en todas las pantallas, el editor encaja en el viewport (móvil y escritorio) y la barra superior y el rail de herramientas se desplazan cuando no caben, con color y ajustes siempre accesibles.
+- **Pipeta**, formas (línea, rectángulo, óvalo, círculo, polígono de 6 lados) y mejoras táctiles (objetivos grandes y `touch-action` en el lienzo).
+
+La migración gradual del editor y sus diálogos a React/TypeScript/Tailwind sigue pendiente. No debe declararse 0.7 Stable hasta compilar el APK, probar en dispositivo físico y cerrar esa migración. Se conservan el formato de proyecto y la clave de almacenamiento existentes; los proyectos antiguos se cargan sin cambios.
 
 ## Probar en Android
 
