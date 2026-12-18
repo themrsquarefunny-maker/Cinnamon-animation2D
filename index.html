@@ -35,7 +35,7 @@
         <button class="icon-button top-color-btn" id="topColorBtn" title="Color" aria-label="Elegir color"><span class="top-color-chip" id="topColorChip"></span></button>
         <button class="icon-button top-settings-btn" id="topSettingsBtn" title="Configuración" aria-label="Configuración"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.03-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.03 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01A1.7 1.7 0 0 0 9.96 4.4V4a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03z"/></svg></button>
         <span class="top-divider short"></span>
-        <div class="export-menu-wrap"><button class="button button-primary" id="exportBtn" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg><span>Exportar</span></button><div class="export-menu" id="exportMenu" role="menu" hidden><button id="exportProjectBtn" role="menuitem"><span>▤</span><strong>Exportar proyecto</strong><small>Proyecto editable · .cinnamon.json</small></button><button id="exportPngBtn" role="menuitem"><span>▧</span><strong>Exportar imagen</strong><small>Fotograma actual · PNG</small></button><button id="exportMp4Btn" role="menuitem"><span>▶</span><strong>Exportar vídeo</strong><small>Animación completa · MP4</small></button></div></div>
+        <div id="export-menu-root"></div>
 
       </div>
     </header>
@@ -84,6 +84,7 @@
             <canvas id="previewCanvas" class="paper-layer" aria-hidden="true"></canvas>
             <canvas id="guideCanvas" class="paper-layer guide-layer" aria-hidden="true"></canvas>
             <div class="canvas-grid" id="canvasGrid"></div>
+            <canvas id="pointRigCanvas" class="paper-layer point-rig-layer" aria-hidden="true"></canvas>
           </div>
           <div class="ruler-bar" id="rulerBar" hidden>
             <button type="button" id="rulerTypeBtn" title="Cambiar tipo de regla">╱ Línea</button>
@@ -97,6 +98,11 @@
               <strong>Huesos</strong>
               <button type="button" id="bonesPanelClose" class="modal-close" aria-label="Cerrar panel de huesos">×</button>
             </header>
+            <section class="bones-section rig-launch-section">
+              <h3>Rig por puntos</h3>
+              <button type="button" id="openPointRigBtn" class="bones-btn rig-launch-button">Abrir editor de puntos</button>
+              <p class="bones-note">Grafo con ramificaciones, varias asociaciones por capa, transformación rígida y malla deformable no destructiva.</p>
+            </section>
             <section class="bones-section">
               <h3>Jerarquía</h3>
               <div class="bones-tree" id="bonesTree"></div>
@@ -130,6 +136,7 @@
               <p class="bones-note">Cada paso arrastra también las capas adjuntas y respeta la jerarquía.</p>
             </section>
           </div>
+          <div id="point-rig-root"></div>
           <div class="gesture-hud" id="gestureHud" aria-live="polite"><span class="gesture-hud-dot"></span><span id="gestureHudText">VISTA · 100% · 0°</span></div>
           <div class="gesture-hint" id="gestureHint">Dos dedos: pellizca para acercar y gira para rotar · modo mano: arrastra para mover</div>
           <div class="stage-caption"><span><span class="live-dot"></span> LIENZO</span><span>1280 × 720 px <span class="caption-separator">·</span> 16:9</span></div>

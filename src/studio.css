@@ -129,3 +129,21 @@ button:not(:disabled):active, a[href]:active, [role="button"]:not([aria-disabled
 @media (max-width: 760px) { .project-list { row-gap: 18px; column-gap: 12px; } }
 #eyedropper-icon { display: grid; place-items: center; }
 .shape-menu { max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain; }
+
+/* React islands share the legacy visual language without a Tailwind preflight. */
+#export-menu-root { display: contents; }
+.export-menu-portal { max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain; }
+.export-menu-portal[hidden] { display: none !important; }
+.rig-launch-section { border-top: 0 !important; padding-top: 0 !important; }
+.rig-launch-button { width: 100%; border-color: #75503f; background: #3d2c27; color: #f5b399; }
+.point-rig-panel {
+  width: min(390px, calc(100% - 28px));
+  font-family: var(--sans);
+  color-scheme: dark;
+}
+.point-rig-scroll { scrollbar-width: thin; scrollbar-color: #514852 transparent; }
+.rig-select { color-scheme: dark; font-family: var(--sans); }
+.rig-point-select span { display: block; }
+@media (max-width: 600px) {
+  .point-rig-panel { top: 8px; right: 8px; bottom: 8px; width: calc(100% - 16px); }
+}

@@ -9,7 +9,8 @@
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "android:sync": "npm run build && cap sync android",
     "android:open": "cap open android",
-    "test:ui": "vite build --config tests/vite.iife.config.mjs --logLevel warn && node tests/ui-smoke.mjs && node tests/regression.mjs",
+    "test:rig": "node tests/rig-model.mjs",
+    "test:ui": "vite build --config tests/vite.iife.config.mjs --logLevel warn && node tests/rig-model.mjs && node tests/ui-smoke.mjs && node tests/regression.mjs && node tests/rig-legacy-load.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

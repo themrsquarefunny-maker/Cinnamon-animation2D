@@ -5,6 +5,11 @@
   z-index: 7;
   pointer-events: none;
 }
+/* El rig tiene un overlay propio: la regla no lo borra y nunca se exporta. */
+.point-rig-layer {
+  z-index: 7;
+  pointer-events: none;
+}
 .ruler-bar {
   position: absolute;
   top: 10px;
