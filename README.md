@@ -42,9 +42,9 @@ La migración gradual del editor y sus diálogos a React/TypeScript/Tailwind sig
 
 Cada push a `main` o a una rama `arena/**`, cada pull request hacia `main` y cada ejecución manual generan APK de depuración y de release firmadas con la **misma clave universal** mediante [`.github/workflows/build.yml`](.github/workflows/build.yml).
 
-1. Abre la pestaña **Actions** del repositorio y selecciona **Build Android APK**.
-2. Entra al último resultado exitoso y descarga **lig-android-debug-apk** o **lig-android-release-apk**.
-3. Descomprime el artefacto e instala la APK en el teléfono. Android puede pedir autorización para instalar aplicaciones desde esa fuente.
+1. Abre la sección **Releases** del repositorio: las ejecuciones manuales y los push a `main` publican ahí los dos APK con enlace directo (`app-release.apk` y `app-debug.apk`). Es la vía recomendada para instalar desde el teléfono.
+2. Alternativa: pestaña **Actions** → **Build Android APK** → último resultado exitoso → descarga **lig-android-debug-apk** o **lig-android-release-apk** y descomprime el artefacto.
+3. Instala la APK en el teléfono; Android puede pedir autorización para instalar aplicaciones desde esa fuente.
 
 Todas las compilaciones se firman con [`android/keystore/cinnamon-universal.p12`](android/keystore/README.md), así que las actualizaciones se instalan encima de la app sin desinstalarla. La primera vez que se pasa de una APK anterior (firmada con la clave efímera de GitHub Actions) hay que desinstalar una vez, porque Android no permite cambiar la firma de una app ya instalada. Los artefactos de Actions se conservan durante 14 días.
 
