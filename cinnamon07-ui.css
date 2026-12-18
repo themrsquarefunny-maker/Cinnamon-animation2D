@@ -737,3 +737,24 @@
 }
 .export-folder-forget[hidden] { display: none; }
 .export-folder-forget:hover { background: #332f36; color: #f2a08c; }
+
+/* 9. Capas en pantallas estrechas: los siete botones de acción de cada capa
+   eran de 22 px y se amontonaban junto al nombre. Pasan a una fila propia
+   con objetivos táctiles cómodos. */
+@media (max-width: 430px) {
+  .sublayer-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sublayer-select { grid-column: 1 / -1; }
+  .sublayer-actions {
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+  .sublayer-actions button {
+    width: 38px;
+    height: 38px;
+    font-size: 15px;
+  }
+}
