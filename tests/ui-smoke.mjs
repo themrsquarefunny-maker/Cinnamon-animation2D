@@ -21,11 +21,13 @@ const dom = new JSDOM(html, {
     const gradient = { addColorStop() {} };
     const makeCtx = (canvas) => new Proxy({
       canvas,
-      getImageData: (x, y, w = 1, h = 1) => ({ data: new Uint8ClampedArray(Math.max(1, w * h * 4)), width: w, height: h }),
+      getImageData: (x, y, w = 1, h = 1) => ({ data: w === 1 && h === 1 && window.__samplePixel ? new Uint8ClampedArray(window.__samplePixel) : new Uint8ClampedArray(Math.max(1, w * h * 4)), width: w, height: h }),
       createImageData: (w = 1, h = 1) => ({ data: new Uint8ClampedArray(Math.max(1, w * h * 4)), width: w, height: h }),
       createLinearGradient: () => gradient,
       createRadialGradient: () => gradient,
       createPattern: () => ({}),
+      arc: () => { window.__arcCalls = (window.__arcCalls || 0) + 1; },
+      closePath: () => { window.__closePathCalls = (window.__closePathCalls || 0) + 1; },
       measureText: () => ({ width: 10 }),
       isPointInPath: () => false,
       isPointInStroke: () => false,
@@ -94,6 +96,8 @@ check('el proyecto se abre en el editor', $('#projectsModal').hidden);
 check('al entrar al proyecto la vista vuelve arriba', $('#projectsModal').scrollTop === 0 && window.document.documentElement.scrollTop === 0 && window.document.body.scrollTop === 0,
   `${$('#projectsModal').scrollTop}/${window.document.documentElement.scrollTop}/${window.document.body.scrollTop}`);
 check('el botón Salir conserva su texto', $('#exitEditorBtn span')?.textContent === 'Salir');
+check('las herramientas están organizadas en grupos accesibles', Boolean($('.tool-group[aria-label="Herramientas de dibujo"] [data-tool="brush"]')) && Boolean($('.tool-group[aria-label="Vista y recursos"] #handTool')));
+check('las herramientas de dibujo conservan su orden', $$('.tool-group[aria-label="Herramientas de dibujo"] [data-tool]').map((el) => el.dataset.tool).join(',') === 'brush,eraser,shape,eyedropper,fill,moveFrame');
 check('la barra de tamaño y opacidad está encima de la línea de tiempo',
   Boolean($('#brushQuickbar')) && Boolean($('#brushQuickbar').compareDocumentPosition($('#timeline')) & window.Node.DOCUMENT_POSITION_FOLLOWING));
 check('ya no existe el botón Usar color', !$('#applyColor') && !$('#cancelColor'));
@@ -114,6 +118,10 @@ check('el rectángulo se puede elegir sin mantener pulsado', $('#currentToolName
 click($('#shapeMenu [data-shape="ellipse"]'));
 await sleep(80);
 check('el óvalo se puede elegir desde el menú', $('#currentToolName').textContent === 'Óvalo');
+click($('#shapeMenu [data-shape="circle"]'));
+check('se puede seleccionar el círculo', $('#currentToolName').textContent === 'Círculo');
+click($('#shapeMenu [data-shape="polygon"]'));
+check('se puede seleccionar el polígono', $('#currentToolName').textContent === 'Polígono');
 check('el botón para ocultar la línea de tiempo existe', Boolean($('#toggleTimelineBtn')));
 click($('#toggleTimelineBtn'));
 await sleep(80);
@@ -130,6 +138,35 @@ check('los controles de clips están disponibles', !$('#editClipFramesBtn').hidd
 click($('#editClipFramesBtn'));
 await sleep(400);
 check('se entra al editor de fotogramas', $$('.frame-cell').length >= 2, `${$$('.frame-cell').length} fotogramas`);
+const stage = $('#canvasStage');
+Object.defineProperty(stage, 'offsetWidth', { configurable: true, value: 1280 });
+Object.defineProperty(stage, 'offsetHeight', { configurable: true, value: 720 });
+$('#stageWrap').setPointerCapture = () => {};
+window.__samplePixel = [18, 52, 86, 255];
+click($('[data-tool="eyedropper"]'));
+$('#artCanvas').dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, pointerId: 21, clientX: 10, clientY: 10 }));
+$('#artCanvas').dispatchEvent(new window.PointerEvent('pointerup', { bubbles: true, pointerId: 21, clientX: 10, clientY: 10 }));
+check('la pipeta aplica el color de la capa activa', $('#hexValue').textContent === '#123456');
+window.__samplePixel = [0, 0, 0, 0];
+$('#artCanvas').dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, pointerId: 22, clientX: 10, clientY: 10 }));
+$('#artCanvas').dispatchEvent(new window.PointerEvent('pointerup', { bubbles: true, pointerId: 22, clientX: 10, clientY: 10 }));
+check('la pipeta conserva el color al tocar transparencia', $('#hexValue').textContent === '#123456');
+window.__samplePixel = null;
+const drawShape = (shape, pointerId) => {
+  click($(`#shapeMenu [data-shape="${shape}"]`));
+  const opts = { bubbles: true, pointerId, clientX: 10, clientY: 10 };
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerdown', opts));
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointermove', { ...opts, clientX: 50, clientY: 50 }));
+  $('#artCanvas').dispatchEvent(new window.PointerEvent('pointerup', { ...opts, clientX: 50, clientY: 50 }));
+};
+const arcsBefore = window.__arcCalls || 0;
+drawShape('circle', 23);
+check('el círculo traza un arco en el lienzo', window.__arcCalls > arcsBefore);
+const closesBefore = window.__closePathCalls || 0;
+drawShape('polygon', 24);
+check('el polígono traza un contorno cerrado', window.__closePathCalls > closesBefore);
+click($('[data-tool="brush"]'));
+
 check('el botón de acciones de fotogramas está visible', !$('#frameActionsBtn').hidden);
 
 const cells = () => $$('.frame-cell');

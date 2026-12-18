@@ -1,0 +1,131 @@
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+/* Visual layer shared with the existing animation engine during migration. */
+:root { --studio-bg: #111114; --studio-surface: #1a1a1f; --studio-line: #303037; --studio-text: #f1efed; --studio-muted: #a09ea6; --studio-accent: #eea78d; }
+body { background: var(--studio-bg); color: var(--studio-text); }
+button:focus-visible, input:focus-visible { outline: 2px solid #f2af96; outline-offset: 2px; }
+#projectsModal { background: var(--studio-bg); }
+.projects-modal { background: radial-gradient(ellipse at 84% 0%, #302321 0%, transparent 38%), var(--studio-bg); padding: 0 clamp(20px, 6vw, 88px) 24px; }
+.studio-brand { display:flex; justify-content:space-between; align-items:center; gap:16px; min-height:76px; border-bottom:1px solid var(--studio-line); margin-bottom:clamp(28px, 5vh, 52px); }
+.studio-brand-identity { display:flex; align-items:center; gap:11px; }
+.studio-brand-identity > span:last-child { display:flex; flex-direction:column; gap:3px; }
+.studio-brand-identity strong { font-size:15px; letter-spacing:-.03em; }
+.studio-brand-identity small { color:#aaa3a1; font-size:8px; letter-spacing:.16em; font-weight:700; }
+.studio-brand-icon { display:grid; place-items:center; height:38px; width:38px; border:1px solid #775044; border-radius:12px; color:#f5b69d; background:#392a26; }
+.studio-local { display:flex; align-items:center; gap:8px; font-size:11px; color:#a8a4a5; }
+.projects-modal .modal-kicker { color:#df9c83; font-size:10px; letter-spacing:.17em; font-weight:700; }
+.projects-modal .modal-header { margin-bottom:9px; }
+.projects-modal .modal-header h2 { margin-top:8px; font-size:clamp(30px, 4vw, 46px); letter-spacing:-.045em; }
+.project-home-subtitle { font-size:14px; color:#a5a1a3; margin-bottom:27px; }
+.project-modal-actions { gap:9px; margin-bottom:32px; }
+.project-modal-actions .button { min-height:42px; padding:10px 15px; border-radius:9px; font-size:12px; font-weight:600; }
+.button-primary { background:#eba78d; border-color:#eba78d; color:#241a18; }
+.button-primary:hover { background:#f6b9a2; }
+.project-modal-actions .button-subtle { background:#222125; border:1px solid #39373b; color:#ded9d7; }
+.project-modal-actions .button-subtle:hover { background:#302c2e; }
+.project-list { grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:18px; }
+.project-card { background:#1c1b1f; border-color:#343136; border-radius:13px; }
+.project-card:hover { border-color:#8a6559; background:#242126; }
+.project-card.active { border-color:#d28e77; background:#211d20; }
+.project-card-preview { border-color:#363238; background:#29272b; }
+.project-card-details { padding-top:16px; padding-bottom:18px; }
+.project-card-details strong { font-size:13px; }
+.project-card-details > span { font-size:10px; line-height:1.5; }
+.projects-modal > .modal-note { color:#8f8a8c; border-color:#302d31; font-size:11px; padding-top:16px; }
+.topbar, .tool-rail, .canvas-toolbar, .inspector, .timeline, .brush-quickbar { border-color:#343139; }
+.topbar, .tool-rail, .inspector { background-color:#19191d; }
+.canvas-toolbar, .brush-quickbar, .timeline { background-color:#202025; }
+.stage-wrap { background-color:#141418; }
+.tool, .icon-button, .mini-button, .timeline-icon { border-radius:8px; transition:background-color .16s, color .16s, border-color .16s; }
+.tool.active { color:#f5b49b; background:#49332d; }
+.modal-backdrop:not(#projectsModal) { backdrop-filter:blur(8px); }
+@media (max-width:760px) {
+  .projects-modal { padding:0 18px calc(env(safe-area-inset-bottom) + 18px); }
+  .studio-brand { min-height:68px; margin-bottom:26px; padding-top:env(safe-area-inset-top); }
+  .studio-local { font-size:0; }
+  .studio-local svg { width:16px; height:16px; }
+  .project-list { grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:10px; }
+  .project-modal-actions { margin-bottom:20px; }
+  .project-modal-actions .button { flex:initial; font-size:11px; padding:9px 11px; }
+}
+@media (orientation:landscape) and (max-height:600px) {
+  .studio-brand { min-height:48px; margin-bottom:12px; }
+  .projects-modal .modal-header h2 { font-size:24px; margin-top:3px; }
+  .project-home-subtitle { margin-bottom:10px; }
+  .project-modal-actions { margin-bottom:12px; }
+  .project-modal-actions .button { min-height:32px; padding:6px 10px; }
+}
+@media (prefers-reduced-motion:reduce) { *, *::before, *::after { scroll-behavior:auto !important; transition-duration:0.01ms !important; animation-duration:0.01ms !important; animation-iteration-count:1 !important; } }
+
+/* Touch feedback: no WebKit flash, with a subtle pressed state instead. */
+a, button, input, select, textarea, [role="button"], [role="menuitem"] {
+  -webkit-tap-highlight-color: transparent;
+}
+button:not(:disabled), a[href], [role="button"]:not([aria-disabled="true"]), [role="menuitem"] {
+  transition: opacity 100ms ease, background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+button:not(:disabled):active, a[href]:active, [role="button"]:not([aria-disabled="true"]):active, [role="menuitem"]:active {
+  opacity: .7;
+}
+
+/* A consistent, grouped tool rail; the existing buttons retain their behavior. */
+.tool-rail {
+  padding: 14px 0 12px;
+  gap: 9px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #514b4d transparent;
+}
+.tool-group { align-items: center; gap: 4px; flex-shrink: 0; }
+.tool-group-label {
+  color: #8e898d;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  line-height: 1;
+  margin: 3px 0 5px;
+  text-transform: uppercase;
+}
+.tool { width: 40px; height: 40px; border: 1px solid transparent; color: #aaa5aa; }
+.tool:hover { background: #2a272b; color: #f1e9e6; }
+.tool.active { border-color: #765044; color: #ffc2aa; background: #49332d; }
+.rail-separator { width: 28px; margin: 2px 0; background: #393439; flex-shrink: 0; }
+.rail-bottom { flex-shrink: 0; padding-top: 4px; }
+.canvas-toolbar { gap: 12px; }
+.context-tools, .canvas-actions { min-width: 0; }
+.brush-quickbar { box-shadow: 0 -8px 24px #0002; }
+.timeline-head { gap: 8px; }
+.timeline-controls { min-width: 0; }
+.timeline-icon:hover, .mini-button:hover, .icon-button:hover { background-color: #383238; color: #f8e8e2; }
+.canvas-stage { box-shadow: 0 18px 60px #0008, 0 0 0 1px #ffffff18; }
+
+@media (max-width: 760px), (orientation: portrait) {
+  .workspace { grid-template-columns: 54px minmax(0, 1fr) !important; }
+  .tool-rail { padding: 10px 0; gap: 7px; }
+  .tool { width: 40px; height: 40px; }
+  .tool-group { gap: 3px; }
+  .tool-group-label { font-size: 7px; margin-bottom: 3px; }
+  .canvas-toolbar { gap: 6px; }
+  .timeline-head { padding-inline: 8px; }
+  .project-modal-actions { row-gap: 8px; }
+}
+
+/* In short landscape screens keep the canvas usable and the tools scrollable. */
+@media (orientation: landscape) and (max-height: 600px) {
+  .tool-rail { padding: 5px 0; gap: 3px; }
+  .tool-group { gap: 1px; }
+  .tool-group-label { margin: 2px 0 3px; font-size: 7px; }
+  .tool { width: 36px; height: 36px; }
+  .rail-separator { margin: 1px 0; }
+  .rail-bottom { margin-top: 0; }
+  .canvas-toolbar { flex-shrink: 0; }
+  .stage-wrap { min-height: 0; }
+}
+
+/* More breathing room between rows, independently of the number of columns. */
+.project-list { row-gap: 24px; column-gap: 18px; }
+@media (max-width: 760px) { .project-list { row-gap: 18px; column-gap: 12px; } }
+#eyedropper-icon { display: grid; place-items: center; }
+.shape-menu { max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain; }

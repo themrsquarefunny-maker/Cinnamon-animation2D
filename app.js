@@ -3050,7 +3050,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   function syncQuickBrush() {
     const style = activeBrushStyle();
-    const toolLabels = { brush: 'Pincel', eraser: 'Borrador', fill: 'Relleno', moveFrame: 'Mover', shape: 'Forma' };
+    const toolLabels = { brush: 'Pincel', eraser: 'Borrador', fill: 'Relleno', moveFrame: 'Mover', shape: 'Forma', eyedropper: 'Pipeta' };
     const name = $('#quickBrushName');
     if (name) name.textContent = tool === 'brush' ? (BETA_BRUSH_LABELS[style] || 'Pincel') : (toolLabels[tool] || 'Pincel');
     const badge = $('#quickBrushBadge');
@@ -3197,7 +3197,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     menu.hidden = false;
     const rect = shapeToolButton.getBoundingClientRect();
     const menuWidth = 168;
-    const menuHeight = 132;
+    const menuHeight = menu.offsetHeight || 220;
     const left = Math.max(8, Math.min(window.innerWidth - menuWidth - 8, rect.right + 8));
     const top = Math.max(8, Math.min(window.innerHeight - menuHeight - 8, rect.top));
     menu.style.left = `${left}px`;
@@ -3247,11 +3247,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       button.classList.toggle('active', button.dataset.tool === tool);
     });
     const shapeLabels = {
-      line: ['／', 'Línea'], rectangle: ['□', 'Rectángulo'], ellipse: ['◯', 'Óvalo'],
+      line: ['／', 'Línea'], rectangle: ['□', 'Rectángulo'], ellipse: ['◯', 'Óvalo'], circle: ['◯', 'Círculo'], polygon: ['⬡', 'Polígono'],
     };
     const labels = {
       brush: ['✳', 'Pincel'], eraser: ['⌫', 'Borrador'], shape: shapeLabels[shapeType],
-      fill: ['◈', 'Relleno'], moveFrame: ['⤢', 'Mover frame'],
+      fill: ['◈', 'Relleno'], eyedropper: ['', 'Pipeta'], moveFrame: ['⤢', 'Mover frame'],
     };
     $('#currentToolIcon').textContent = labels[tool]?.[0] || '✳';
     $('#currentToolName').textContent = labels[tool]?.[1] || 'Pincel';
@@ -3261,7 +3261,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     else drawMain();
   }
   function setShapeType(nextShape) {
-    if (!['line', 'rectangle', 'ellipse'].includes(nextShape)) return;
+    if (!['line', 'rectangle', 'ellipse', 'circle', 'polygon'].includes(nextShape)) return;
     shapeType = nextShape;
     $('#shapeMenu').hidden = true;
     $('#shapeMenu').querySelectorAll('[data-shape]').forEach((button) => {
@@ -3690,6 +3690,19 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       pctx.ellipse((startPoint.x + to.x) / 2, (startPoint.y + to.y) / 2,
         Math.abs(to.x - startPoint.x) / 2, Math.abs(to.y - startPoint.y) / 2, 0, 0, Math.PI * 2);
     }
+    if (shapeType === 'circle') {
+      const radius = Math.hypot(to.x - startPoint.x, to.y - startPoint.y);
+      pctx.arc(startPoint.x, startPoint.y, radius, 0, Math.PI * 2);
+    } else if (shapeType === 'polygon') {
+      const radius = Math.hypot(to.x - startPoint.x, to.y - startPoint.y);
+      const angle = Math.atan2(to.y - startPoint.y, to.x - startPoint.x);
+      for (let i = 0; i < 6; i++) {
+        const x = startPoint.x + Math.cos(angle + i * Math.PI / 3) * radius;
+        const y = startPoint.y + Math.sin(angle + i * Math.PI / 3) * radius;
+        if (i === 0) pctx.moveTo(x, y); else pctx.lineTo(x, y);
+      }
+      pctx.closePath();
+    }
     pctx.stroke();
     pctx.restore();
   }
@@ -3940,7 +3953,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const location = point(event);
     const insideCanvas = location.x >= 0 && location.y >= 0 && location.x < W && location.y < H;
     const editableLayer = timelineMode === 'frames' && isEditableClip(activeClip()) ? activeSublayer() : null;
-    if (insideCanvas && editableLayer?.locked && !navigationMode) {
+    if (insideCanvas && editableLayer?.locked && !navigationMode && tool !== 'eyedropper') {
       notify(`${editableLayer.name} está bloqueada; desbloquéala para editar`);
       return;
     }
@@ -3967,6 +3980,17 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     }
     if (tool === 'moveFrame') {
       beginFrameTransform(event);
+      return;
+    }
+    if (tool === 'eyedropper') {
+      // Sample raw pixels of the active layer, not the background or onion skin.
+      const [r, g, b, a] = ctx.getImageData(Math.floor(location.x), Math.floor(location.y), 1, 1).data;
+      if (a === 0) notify('No hay color en este punto de la capa activa');
+      else {
+        updateColor(`#${[r, g, b].map((value) => value.toString(16).padStart(2, '0')).join('')}`, true);
+        showGestureHud('COLOR SELECCIONADO', 1100);
+      }
+      gestureMode = 'eyedropper';
       return;
     }
     if (tool === 'fill') {

@@ -1,6 +1,6 @@
 # Cinnamon-animation2D — Estudio de animación 2D
 
-Prototipo de una aplicación de animación 2D cuadro a cuadro, inspirado en la sencillez de herramientas como ToonSquid. La interfaz se adapta a pantallas pequeñas y puede probarse como web o instalarse en Android. Está construido con HTML, CSS, JavaScript, Vite y Capacitor.
+Prototipo de una aplicación de animación 2D cuadro a cuadro, inspirado en la sencillez de herramientas como ToonSquid. La interfaz se adapta a pantallas pequeñas y puede probarse como web o instalarse en Android. El motor existente utiliza JavaScript, Vite y Capacitor; la interfaz está empezando una migración gradual a React, TypeScript y Tailwind CSS.
 
 ## Probar en el navegador
 
@@ -9,7 +9,19 @@ npm ci
 npm run dev
 ```
 
-Abre la dirección que indique Vite. También puedes ejecutar un servidor estático sobre los archivos del proyecto.
+Abre la dirección que indique Vite. Para servir la versión compilada, utiliza `npm run build` y `npm run preview`.
+
+## Estado del rediseño
+
+La biblioteca de proyectos tiene una nueva capa visual y una cabecera React en `src/components/StudioBrand.tsx`. El editor y sus diálogos siguen usando la interfaz y el motor anteriores, con ajustes visuales compartidos en `src/studio.css`; todavía no se han migrado todos los controles, iconos ni diálogos a React/Radix. Esta convivencia conserva la compatibilidad con los proyectos locales mientras se completa la migración.
+
+La cabecera usa Lucide y Framer Motion y respeta la preferencia de movimiento reducido. Tailwind está configurado sin preflight para no alterar los estilos existentes. Ejecuta `npm run typecheck` para comprobar TypeScript.
+
+## 0.7.0-beta.1 · avance en desarrollo
+
+Esta versión es **beta incompleta**, no una versión estable. Añade una pipeta que toma el color de la capa activa (un píxel transparente no cambia el color), círculos y polígonos regulares de seis lados al menú de formas, y mayor separación entre filas en la galería. La pipeta se usa dentro del editor de fotogramas; no muestrea la composición completa. El círculo y el polígono se trazan desde el centro hacia fuera.
+
+Siguen pendientes Alpha Lock, texto y fuentes importadas, nuevos motores de pincel (incluidos acuarela, carboncillo y pixel art), difuminado/mezcla y Bones. La migración del editor y sus diálogos a React también sigue pendiente. No deben considerarse validados hasta implementar y probar estas funciones, especialmente en Android físico. Se conserva el formato y la clave de almacenamiento existentes.
 
 ## Probar en Android
 
