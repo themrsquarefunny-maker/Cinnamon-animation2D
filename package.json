@@ -1,6 +1,6 @@
 {
   "name": "cinnamon-animation-2d",
-  "version": "0.7.0-beta.2",
+  "version": "0.7.0-beta.3",
   "private": true,
   "description": "Cinnamon-animation2D — editor de animación 2D experimental para web y Android",
   "scripts": {
