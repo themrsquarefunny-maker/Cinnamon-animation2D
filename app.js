@@ -1,7 +1,22 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality, canEncodeAudio, canEncodeVideo } from 'mediabunny';
+import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality, canEncodeAudio, getFirstEncodableVideoCodec } from 'mediabunny';
+import { assertPlayableMp4 } from './src/export/mp4.ts';
+import {
+  chooseExportFolder, folderExportSupported, forgetExportFolder, getRememberedFolder,
+  queryFolderPermission, requestFolderPermission, reuseExportFolder, writeFileToFolder,
+} from './src/export/folder.ts';
+import {
+  RIG_CHANGE_EVENT, RIG_VISIBILITY_EVENT,
+  addRigPoint, basePositions, captureRigPose, cloneRig, computeMeshGeometry,
+  computeRigidPieces, computeRigidTransform, connectRigPoints, emptyRig, insertJointOnConnection,
+  layerBinding, moveRigPoint, normalizeRig, pointLayerIds, positionsAtFrame,
+  removeRigConnection, removeRigPoint, rotateRigPoints, setLayerMode,
+  setMeshResolution, setPointAssociation, setPrimaryPoint, translateRigPoints,
+  writeRigPositions,
+} from './src/rig/model.ts';
+import { drawMeshGeometry, drawRigidGeometry } from './src/rig/render.ts';
 
 (() => {
   let W = 1280;
@@ -25,7 +40,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   const ruler = $('#frameRuler');
   const playhead = $('#playhead');
   const guideCanvas = $('#guideCanvas');
-  [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview, guideCanvas].forEach((canvas) => {
+  const pointRigCanvas = $('#pointRigCanvas');
+  [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview, guideCanvas, pointRigCanvas].forEach((canvas) => {
     canvas.width = W;
     canvas.height = H;
   });
@@ -37,10 +53,11 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   const sactx = sublayerAboveCanvas.getContext('2d');
   const pctx = preview.getContext('2d');
   const gctx = guideCanvas.getContext('2d');
+  const rigctx = pointRigCanvas.getContext('2d');
   function setProjectCanvasSize(width, height) {
     W = Math.max(64, Math.min(4096, Math.round(Number(width) || 1280)));
     H = Math.max(64, Math.min(4096, Math.round(Number(height) || 720)));
-    [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview, guideCanvas].forEach((canvas) => {
+    [backgroundCanvas, referenceCanvas, art, onion, sublayerBelowCanvas, sublayerAboveCanvas, preview, guideCanvas, pointRigCanvas].forEach((canvas) => {
       canvas.width = W;
       canvas.height = H;
     });
@@ -81,6 +98,16 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   let activeBoneId = '';
   let boneDrag = null;
   let boneMoveMode = false;
+  // Rig por puntos: el diálogo React comparte este estado con el lienzo legacy.
+  let rigPanelOpen = false;
+  let rigInteractionEnabled = false;
+  let activeRigPointId = '';
+  let activeRigLayerId = '';
+  let rigTool = 'select';
+  let rigConnectSourceId = '';
+  let rigDrag = null;
+  let rigRevision = 0;
+  const RIG_LAYER_COLORS = ['#f39a7f', '#78c6b1', '#8ea7ef', '#e5bd68', '#c695e8', '#e77fa4', '#75c7df', '#a9d47a'];
   // Modo Libre: clave seleccionada en la pista continua y su arrastre.
   let freeSelectedFrame = null;
   let freeKfDrag = null;
@@ -731,6 +758,56 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     context.drawImage(image, -W / 2, -H / 2, W, H);
     context.restore();
   }
+  function rigBindingForLayer(clip, layer) {
+    return clip?.rig && layer ? layerBinding(clip.rig, layer.id) || null : null;
+  }
+  function drawLayerImageWithRig(context, image, clip, layer, localTime, baseTransform, alpha = 1) {
+    const binding = rigBindingForLayer(clip, layer);
+    if (!binding?.pointIds.length) {
+      drawTransformedImage(context, image, baseTransform, alpha);
+      return 'base';
+    }
+    if (binding.mode === 'deform') {
+      const geometry = computeMeshGeometry(clip.rig, binding, localTime, W, H, baseTransform);
+      const deformed = geometry?.vertices.some((vertex) => Math.hypot(
+        vertex.destination.x - vertex.source.x, vertex.destination.y - vertex.source.y,
+      ) > 0.0001);
+      if (geometry && deformed) {
+        // La malla lee una copia ya transformada. Jamás se usa el fotograma
+        // original como destino, por lo que deformar es opcional y reversible.
+        const baseCanvas = makeCanvas();
+        const baseContext = baseCanvas.getContext('2d');
+        drawTransformedImage(baseContext, image, baseTransform, alpha);
+        drawMeshGeometry(context, baseCanvas, geometry);
+        return 'mesh';
+      }
+    }
+    const rigid = computeRigidTransform(clip.rig, binding, localTime);
+    if (rigid) {
+      context.save();
+      context.translate(rigid.currentPivot.x, rigid.currentPivot.y);
+      context.rotate(rigid.rotation * Math.PI / 180);
+      context.translate(-rigid.pivot.x, -rigid.pivot.y);
+      drawTransformedImage(context, image, baseTransform, alpha);
+      context.restore();
+      return 'rigid';
+    }
+    const pieces = computeRigidPieces(clip.rig, binding, localTime);
+    const hasBranchPose = pieces.some((piece) => Math.abs(piece.rotation) > 0.0001 || Math.hypot(
+      piece.currentPivot.x - piece.pivot.x, piece.currentPivot.y - piece.pivot.y,
+    ) > 0.0001);
+    if (hasBranchPose) {
+      // Independent branches need local rigid regions. A single affine transform
+      // would incorrectly rotate the siblings too; mesh interpolation is only
+      // used when the layer explicitly selects Deformable.
+      const baseCanvas = makeCanvas();
+      drawTransformedImage(baseCanvas.getContext('2d'), image, baseTransform, alpha);
+      drawRigidGeometry(context, baseCanvas, pieces, W, H);
+      return 'rigid-branches';
+    }
+    drawTransformedImage(context, image, baseTransform, alpha);
+    return 'base';
+  }
   function drawSublayerFrame(context, clip, layer, frameNumber, parentOpacity = 1) {
     if (!layer?.visible) return;
     const layerFrames = getSublayerFrames(clip, layer);
@@ -742,7 +819,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (!image?.complete || !image.naturalWidth) return;
     const layerTransform = transformAtFrame(layer, layerIsFreeLayer(layer) ? localTime : localFrame);
     const motionTransform = motionTransformForLayer(clip, layer, frameNumber);
-    drawTransformedImage(context, image, composeTransforms(layerTransform, motionTransform), parentOpacity * (Number(layer.opacity) || 0));
+    drawLayerImageWithRig(context, image, clip, layer, localTime,
+      composeTransforms(layerTransform, motionTransform), parentOpacity * (Number(layer.opacity) || 0));
   }
   function staticReferenceFrame() {
     const selected = activeClip();
@@ -1201,9 +1279,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     if (Array.isArray(clip.frameDurationSeconds)) copy.frameDurationSeconds = [...clip.frameDurationSeconds];
     if (Array.isArray(clip.keyframes)) copy.keyframes = clip.keyframes.map((keyframe) => ({ ...keyframe }));
     if (Array.isArray(clip.targets)) copy.targets = clip.targets.map((target) => ({ ...target }));
+    if (Array.isArray(clip.bones)) copy.bones = clip.bones.map((bone) => ({ ...bone }));
+    if (clip.rig) copy.rig = cloneRig(clip.rig);
     if (Array.isArray(clip.sublayers)) {
       copy.sublayers = clip.sublayers.map((layer) => ({
         ...layer,
+        ...(layer.bind ? { bind: { ...layer.bind } } : {}),
         ...(Array.isArray(layer.frames) ? { frames: [...layer.frames] } : {}),
         ...(Array.isArray(layer.frameDurations) ? { frameDurations: [...layer.frameDurations] } : {}),
         ...(Array.isArray(layer.frameDurationSeconds) ? { frameDurationSeconds: [...layer.frameDurationSeconds] } : {}),
@@ -1358,7 +1439,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       if (!image?.complete || !image.naturalWidth) return;
       const baseTransform = composeTransforms(transformAtFrame(layer, frameIndex),
         motionTransformForLayer(clip, layer, globalFrame, excludeMotionId));
-      drawTransformedImage(context, image, baseTransform, Number(layer.opacity) || 0);
+      drawLayerImageWithRig(context, image, clip, layer, localTime, baseTransform, Number(layer.opacity) || 0);
     });
     const pixels = context.getImageData(0, 0, W, H).data;
     let minX = W;
@@ -1412,7 +1493,6 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         layers.slice(0, activeIndex).forEach((layer) => drawSublayerFrame(sbctx, clip, layer, editorGlobalTime));
         layers.slice(activeIndex + 1).forEach((layer) => drawSublayerFrame(sactx, clip, layer, editorGlobalTime));
       }
-      if (editingLayer.visible && frames[current]) ctx.drawImage(frames[current], 0, 0);
       const layerTransform = isPlaying && !layerIsFreeLayer(editingLayer)
         ? transformAtFrame(editingLayer, current)
         : currentLayerTransform();
@@ -1421,11 +1501,23 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       const groupOpacity = clip.type === 'reference' ? Math.max(0, Math.min(1, Number(clip.opacity) || 0.26)) : 1;
       const layerOpacity = editingLayer.visible ? Math.max(0, Math.min(1, Number(editingLayer.opacity) || 0)) : 0;
       const editorOpacity = groupOpacity * layerOpacity * transform.opacity;
-      const editorTransform = cssTransformForLayer(transform);
-      art.style.transform = editorTransform;
-      preview.style.transform = editorTransform;
-      art.style.opacity = String(editorOpacity);
-      preview.style.opacity = String(editorOpacity);
+      const hasPointRig = Boolean(rigBindingForLayer(clip, editingLayer)?.pointIds.length);
+      if (hasPointRig) {
+        if (editingLayer.visible && frames[current]) {
+          drawLayerImageWithRig(ctx, frames[current], clip, editingLayer, editorLocalTime, transform, groupOpacity * layerOpacity);
+        }
+        art.style.transform = '';
+        preview.style.transform = '';
+        art.style.opacity = String(editingLayer.visible ? 1 : 0);
+        preview.style.opacity = '';
+      } else {
+        if (editingLayer.visible && frames[current]) ctx.drawImage(frames[current], 0, 0);
+        const editorTransform = cssTransformForLayer(transform);
+        art.style.transform = editorTransform;
+        preview.style.transform = editorTransform;
+        art.style.opacity = String(editorOpacity);
+        preview.style.opacity = String(editorOpacity);
+      }
     } else {
       if (frames[current]) ctx.drawImage(frames[current], 0, 0);
       art.style.transform = '';
@@ -1703,6 +1795,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       texts: layer ? (layer.texts || []).map((entry) => ({ ...entry })) : null,
       frameBases: frameTextBases.map((base) => (base ? cloneSingleCanvas(base) : null)),
       bones: isEditableClip(clip) && Array.isArray(clip?.bones) ? clip.bones.map((bone) => ({ ...bone })) : null,
+      rig: isEditableClip(clip) && clip?.rig ? cloneRig(clip.rig) : null,
       bind: layer ? (layer.bind ? { ...layer.bind } : null) : null,
       motionKeyframes: clip?.type === 'motion' ? (clip.keyframes || []).map((keyframe) => ({ ...keyframe })) : null,
       motionTargets: clip?.type === 'motion' ? (clip.targets || []).map((target) => ({ ...target })) : null,
@@ -1721,6 +1814,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     redoStack = [];
   }
   function resetFrameEditorContext() {
+    if (rigPanelOpen) setRigPanelOpen(false);
+    resetRigContext();
     undoStack = [];
     redoStack = [];
     selectedStretchFrames.clear();
@@ -1748,6 +1843,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
 
   function setTimelineMode(mode) {
     if (timelineMode !== mode && isPlaying) stopPlayback();
+    // Los controles de Huesos solo existen en el editor de fotogramas: al
+    // volver a la composición se apagan sin tocar los datos del rig.
+    if (mode !== 'frames') exitBonesModeForContext();
+    if (mode !== 'frames' && rigPanelOpen) setRigPanelOpen(false);
     timelineMode = mode === 'frames' ? 'frames' : 'clips';
     syncTimelineScale();
     if (timelineMode === 'clips') {
@@ -2384,13 +2483,26 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     duplicate.keyframes = (source.keyframes || []).map((keyframe) => ({ ...keyframe }));
     if (source.kind) duplicate.kind = source.kind;
     if (source.animationMode) duplicate.animationMode = source.animationMode;
+    const sourceRigBinding = clip.rig ? layerBinding(clip.rig, source.id) : null;
     const layers = getClipSublayers(clip);
     layers.splice(layers.indexOf(source) + 1, 0, duplicate);
+    // Legacy bind deliberately keeps its old no-copy behavior. A new rig copy
+    // shares the same controls through a many-to-many association instead of
+    // duplicating points or silently losing the source layer's pose.
+    if (clip.rig && sourceRigBinding) {
+      clip.rig.layers.push({
+        ...sourceRigBinding,
+        layerId: duplicate.id,
+        pointIds: [...sourceRigBinding.pointIds],
+        mesh: { ...sourceRigBinding.mesh, pointIds: [...sourceRigBinding.mesh.pointIds] },
+      });
+    }
     clip.activeSublayerId = duplicate.id;
     activeSublayerId = duplicate.id;
     await loadSublayer(clip, duplicate);
     renderSublayers();
-    notify(`${duplicate.name} creada`);
+    emitRigChange();
+    notify(`${duplicate.name} creada${sourceRigBinding ? ' · comparte los puntos del rig' : ''}`);
   }
 
   async function removeSublayer(id) {
@@ -2406,6 +2518,14 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const nextDurations = next ? getSublayerDurations(clip, next) : [];
     const nextDurationSeconds = next ? getSublayerDurationSeconds(clip, next) : [];
     layers.splice(index, 1);
+    const hadRigBinding = Boolean(clip.rig && layerBinding(clip.rig, id));
+    const rigSelectionChanged = activeRigLayerId === id;
+    if (clip.rig) clip.rig.layers = clip.rig.layers.filter((binding) => binding.layerId !== id);
+    if (rigSelectionChanged) {
+      activeRigLayerId = next?.id || '';
+      activeRigPointId = '';
+    }
+    if (hadRigBinding || rigSelectionChanged) emitRigChange();
     if (removed.id === clip.baseSublayerId && next) {
       clip.baseSublayerId = next.id;
       clip.frames = nextFrames;
@@ -4995,38 +5115,40 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     });
   }
   function drawBones() {
+    // Cada overlay limpia solo su propio lienzo, también al volver a Normal.
+    rigctx?.clearRect(0, 0, W, H);
     if (!bonesMode) return;
     const bones = clipBones();
-    if (!bones.length) return;
-    const guide = $('#guideCanvas');
-    const guideContext = guide?.getContext('2d');
-    if (!guideContext) return;
-    guideContext.save();
-    guideContext.lineCap = 'round';
-    bones.forEach((bone) => {
-      const root = boneRoot(bone, bones);
-      const tip = boneTip(bone, bones);
-      const isActive = bone.id === activeBoneId;
-      guideContext.strokeStyle = isActive ? '#e9896e' : 'rgba(223, 222, 228, 0.85)';
-      guideContext.fillStyle = isActive ? '#e9896e' : '#8f8e99';
-      guideContext.lineWidth = isActive ? 4 : 3;
-      guideContext.beginPath();
-      guideContext.moveTo(root.x, root.y);
-      guideContext.lineTo(tip.x, tip.y);
-      guideContext.stroke();
-      guideContext.beginPath();
-      guideContext.arc(root.x, root.y, isActive ? 6 : 5, 0, Math.PI * 2);
-      guideContext.fill();
-      guideContext.beginPath();
-      guideContext.arc(tip.x, tip.y, isActive ? 5 : 4, 0, Math.PI * 2);
-      guideContext.fill();
-      if (isActive) {
-        guideContext.fillStyle = '#f4a58d';
-        guideContext.font = '700 11px sans-serif';
-        guideContext.fillText(bone.name, tip.x + 8, tip.y - 8);
-      }
-    });
-    guideContext.restore();
+    const guideContext = rigctx;
+    if (bones.length && !rigInteractionEnabled && guideContext) {
+      guideContext.save();
+      guideContext.lineCap = 'round';
+      bones.forEach((bone) => {
+        const root = boneRoot(bone, bones);
+        const tip = boneTip(bone, bones);
+        const isActive = bone.id === activeBoneId;
+        guideContext.strokeStyle = isActive ? '#e9896e' : 'rgba(223, 222, 228, 0.85)';
+        guideContext.fillStyle = isActive ? '#e9896e' : '#8f8e99';
+        guideContext.lineWidth = isActive ? 4 : 3;
+        guideContext.beginPath();
+        guideContext.moveTo(root.x, root.y);
+        guideContext.lineTo(tip.x, tip.y);
+        guideContext.stroke();
+        guideContext.beginPath();
+        guideContext.arc(root.x, root.y, isActive ? 6 : 5, 0, Math.PI * 2);
+        guideContext.fill();
+        guideContext.beginPath();
+        guideContext.arc(tip.x, tip.y, isActive ? 5 : 4, 0, Math.PI * 2);
+        guideContext.fill();
+        if (isActive) {
+          guideContext.fillStyle = '#f4a58d';
+          guideContext.font = '700 11px sans-serif';
+          guideContext.fillText(bone.name, tip.x + 8, tip.y - 8);
+        }
+      });
+      guideContext.restore();
+    }
+    drawPointRig();
   }
   function syncWorkModeUI() {
     const normalBtn = $('#modeNormalBtn');
@@ -5045,12 +5167,64 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       fab.hidden = !bonesMode;
       fab.setAttribute('aria-expanded', String(bonesMode && !!panel && !panel.hidden));
     }
+    // En Normal el overlay desaparece aunque un redibujado llegue tarde.
+    if (pointRigCanvas) pointRigCanvas.hidden = !bonesMode;
+    if (!bonesMode) rigctx?.clearRect(0, 0, W, H);
+    syncStageSheets();
   }
-  function setWorkMode(mode) {
+  // En móvil los paneles se abren como hoja inferior dentro del área de
+  // trabajo; el lienzo sube para seguir visible y tocable.
+  function syncStageSheets() {
+    const wrap = $('#stageWrap');
+    if (!wrap) return;
+    const bonesPanel = $('#bonesFabPanel');
+    wrap.classList.toggle('bones-panel-open', Boolean(bonesPanel && !bonesPanel.hidden));
+    wrap.classList.toggle('rig-panel-open', Boolean(rigPanelOpen));
+  }
+  // Al cambiar de clip el contexto del rig sí se reinicia: otra capa, otro
+  // fotograma y otro grafo. Plegar paneles nunca debe hacerlo.
+  function resetRigContext() {
+    rigTool = 'select';
+    rigConnectSourceId = '';
+    rigDrag = null;
+    if (gestureMode === 'rig') gestureMode = 'none';
+  }
+  function exitBonesModeForContext() {
+    if (!bonesMode) return;
+    bonesMode = false;
+    if (rigPanelOpen) {
+      rigPanelOpen = false;
+      rigInteractionEnabled = false;
+    }
+    boneDrag = null;
+    boneMoveMode = false;
+    if (gestureMode === 'bone' || gestureMode === 'rig') gestureMode = 'none';
+    const panel = $('#bonesFabPanel');
+    if (panel) panel.hidden = true;
+    syncWorkModeUI();
+    emitRigVisibility();
+  }
+  // Si el usuario pulsa Huesos desde la composición, abrimos el clip de
+  // animación activo en modo Fotogramas en lugar de rechazar la acción.
+  async function ensureEditableBonesClip() {
+    let clip = editableBonesClip();
+    if (clip) return clip;
+    const fallback = [activeClip(), ...clips].find((item) => isEditableClip(item));
+    if (!fallback) {
+      notify('Crea un clip de animación para usar Huesos');
+      return null;
+    }
+    if (isPlaying) stopPlayback();
+    await selectClip(fallback.id);
+    clip = editableBonesClip();
+    if (!clip) notify('No se pudo abrir el clip de animación para Huesos');
+    return clip;
+  }
+  async function setWorkMode(mode) {
     const wantBones = mode === 'bones';
     if (wantBones && !editableBonesClip()) {
-      notify('Abre un clip de animación en modo Fotogramas para usar Huesos');
-      return false;
+      const clip = await ensureEditableBonesClip();
+      if (!clip) return false;
     }
     if (bonesMode === wantBones) {
       syncWorkModeUI();
@@ -5058,9 +5232,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     }
     bonesMode = wantBones;
     if (!bonesMode) {
+      if (rigPanelOpen) setRigPanelOpen(false);
       boneDrag = null;
       boneMoveMode = false;
-      if (gestureMode === 'bone') gestureMode = 'none';
+      if (gestureMode === 'bone' || gestureMode === 'rig') gestureMode = 'none';
       const panel = $('#bonesFabPanel');
       if (panel) panel.hidden = true;
     }
@@ -5074,7 +5249,9 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const panel = $('#bonesFabPanel');
     if (!panel || !bonesMode) return;
     panel.hidden = typeof force === 'boolean' ? !force : !panel.hidden;
+    if (!panel.hidden && rigPanelOpen) setRigPanelOpen(false);
     if (!panel.hidden) renderBonesPanel();
+    syncStageSheets();
     syncWorkModeUI();
   }
   function addBoneAt(parent) {
@@ -5297,6 +5474,15 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       moveBtn.classList.toggle('active', boneMoveMode);
       moveBtn.setAttribute('aria-pressed', String(boneMoveMode));
     }
+    const stateChip = $('#bonesPanelState');
+    if (stateChip) {
+      const selected = activeBone();
+      // El chip conserva y muestra la herramienta activa al plegar y abrir.
+      stateChip.textContent = `${boneMoveMode ? 'Mover' : 'Girar'} · ${selected ? selected.name : 'sin hueso'}`;
+      stateChip.title = boneMoveMode ? 'Herramienta activa: mover huesos' : 'Herramienta activa: girar huesos';
+    }
+    const fab = $('#bonesFab');
+    if (fab) fab.setAttribute('aria-expanded', String(Boolean(bonesMode && $('#bonesFabPanel') && !$('#bonesFabPanel').hidden)));
     const note = $('#bonesHierarchyNote');
     if (note) {
       const selected = activeBone();
@@ -5313,6 +5499,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   $('#modeBonesBtn').addEventListener('click', () => setWorkMode('bones'));
   $('#bonesFab').addEventListener('click', () => toggleBonesPanel());
   $('#bonesPanelClose').addEventListener('click', () => toggleBonesPanel(false));
+  $('#openPointRigBtn').addEventListener('click', () => setRigPanelOpen(true));
   $('#boneAddRootBtn').addEventListener('click', () => addBoneAt(null));
   $('#boneAddChildBtn').addEventListener('click', () => {
     const parent = activeBone();
@@ -5362,6 +5549,461 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     persist();
     notify(`${bone.name} movido`);
   });
+
+  // ---- Rig por puntos: modelo compartido con React y con el lienzo ---------
+  function ensureClipRig(clip = editableBonesClip()) {
+    if (!clip) return null;
+    const layers = getClipSublayers(clip);
+    clip.rig = normalizeRig(clip.rig, Array.isArray(clip.bones) ? clip.bones : [], layers);
+    return clip.rig;
+  }
+  function currentRigFrame(clip = editableBonesClip()) {
+    if (!clip) return 0;
+    const layer = activeSublayer(clip);
+    if (!layer) return current;
+    return layerIsFreeLayer(layer) ? framePlaybackCursor : sublayerFrameStartTime(clip, layer, current);
+  }
+  function emitRigChange() {
+    rigRevision += 1;
+    window.dispatchEvent(new CustomEvent(RIG_CHANGE_EVENT, { detail: rigRevision }));
+  }
+  function emitRigVisibility() {
+    window.dispatchEvent(new CustomEvent(RIG_VISIBILITY_EVENT, { detail: rigPanelOpen }));
+  }
+  function selectedRigBinding(clip = editableBonesClip()) {
+    if (!clip?.rig) return null;
+    if (activeRigLayerId) {
+      const selected = layerBinding(clip.rig, activeRigLayerId);
+      if (selected) return selected;
+    }
+    if (activeRigPointId) {
+      const layerId = pointLayerIds(clip.rig, activeRigPointId)[0] || '';
+      return layerId ? layerBinding(clip.rig, layerId) || null : null;
+    }
+    return null;
+  }
+  function prepareLegacyLayersForRig(clip, layerIds) {
+    const ids = new Set(layerIds.filter(Boolean));
+    getClipSublayers(clip).forEach((layer) => {
+      // El bind 1:1 sigue disponible para la herramienta legacy, pero no debe
+      // competir con el nuevo rig cuando el usuario posa la misma capa.
+      if (ids.has(layer.id) && layer.bind) delete layer.bind;
+    });
+  }
+  function commitRigDraft(clip, draft, message = '', legacyLayerIds = []) {
+    pushHistory();
+    clip.rig = draft;
+    prepareLegacyLayersForRig(clip, legacyLayerIds);
+    drawMain();
+    persist();
+    emitRigChange();
+    if (message) notify(message);
+  }
+  function copyRigBindingForSnapshot(binding) {
+    if (!binding) return null;
+    return {
+      ...binding,
+      pointIds: [...binding.pointIds],
+      mesh: { ...binding.mesh, pointIds: [...binding.mesh.pointIds] },
+    };
+  }
+  function rigSnapshot() {
+    const clip = editableBonesClip();
+    const layers = clip ? getClipSublayers(clip) : [];
+    const frame = currentRigFrame(clip);
+    const rig = clip?.rig || null;
+    const positions = rig ? positionsAtFrame(rig, frame) : {};
+    return {
+      ready: true,
+      revision: rigRevision,
+      open: rigPanelOpen,
+      clipId: clip?.id || '',
+      frame,
+      tool: rigTool,
+      connectSourceId: rigConnectSourceId,
+      selectedPointId: activeRigPointId,
+      selectedLayerId: activeRigLayerId,
+      poseCount: rig?.poses.length || 0,
+      points: rig ? rig.points.map((point) => ({
+        ...point,
+        x: positions[point.id]?.x ?? point.x,
+        y: positions[point.id]?.y ?? point.y,
+        restX: point.x,
+        restY: point.y,
+        layerIds: pointLayerIds(rig, point.id),
+      })) : [],
+      connections: rig ? rig.connections.map((connection) => ({ ...connection })) : [],
+      layers: layers.map((layer, index) => ({
+        id: layer.id,
+        name: layer.name,
+        color: RIG_LAYER_COLORS[index % RIG_LAYER_COLORS.length],
+        legacyBoneId: layer.bind?.boneId || '',
+        binding: copyRigBindingForSnapshot(rig ? layerBinding(rig, layer.id) : null),
+      })),
+    };
+  }
+  function setRigPanelOpen(open) {
+    const clip = editableBonesClip();
+    if (open && !clip) {
+      notify('Abre un clip de animación en modo Fotogramas para usar el rig por puntos');
+      return false;
+    }
+    rigPanelOpen = Boolean(open && clip);
+    rigInteractionEnabled = rigPanelOpen;
+    if (rigPanelOpen) {
+      ensureClipRig(clip);
+      const layers = getClipSublayers(clip);
+      if (!layers.some((layer) => layer.id === activeRigLayerId)) {
+        activeRigLayerId = activeSublayerId || layers[0]?.id || '';
+      }
+      const legacyPanel = $('#bonesFabPanel');
+      if (legacyPanel) legacyPanel.hidden = true;
+      syncWorkModeUI();
+    } else {
+      rigDrag = null;
+      if (gestureMode === 'rig') gestureMode = 'none';
+    }
+    syncStageSheets();
+    drawMain();
+    emitRigVisibility();
+    emitRigChange();
+    return true;
+  }
+  function setRigTool(nextTool) {
+    rigTool = ['select', 'add', 'connect'].includes(nextTool) ? nextTool : 'select';
+    rigConnectSourceId = '';
+    emitRigChange();
+    notify(rigTool === 'add' ? 'Toca el lienzo para colocar un punto'
+      : rigTool === 'connect' ? 'Toca un punto de origen y después uno de destino' : 'Selecciona y arrastra los puntos del rig');
+  }
+  function selectRigLayer(layerId) {
+    const clip = editableBonesClip();
+    if (!clip || !getClipSublayers(clip).some((layer) => layer.id === layerId)) return;
+    activeRigLayerId = layerId;
+    const binding = clip.rig ? layerBinding(clip.rig, layerId) : null;
+    if (binding?.pointIds.length && !binding.pointIds.includes(activeRigPointId)) activeRigPointId = binding.primaryPointId || binding.pointIds[0];
+    drawMain();
+    emitRigChange();
+  }
+  function selectRigPoint(pointId, fromCanvas = false) {
+    const clip = editableBonesClip();
+    const point = clip?.rig?.points.find((item) => item.id === pointId);
+    if (!clip || !point) return false;
+    activeRigPointId = pointId;
+    const associations = pointLayerIds(clip.rig, pointId);
+    if (associations.length && !associations.includes(activeRigLayerId)) activeRigLayerId = associations[0];
+    if (fromCanvas && rigTool === 'connect') {
+      if (!rigConnectSourceId) {
+        rigConnectSourceId = pointId;
+        notify(`Origen: ${point.name}. Ahora toca el destino`);
+      } else if (rigConnectSourceId === pointId) {
+        rigConnectSourceId = '';
+        notify('Conexión cancelada');
+      } else {
+        const draft = cloneRig(clip.rig);
+        const connection = connectRigPoints(draft, rigConnectSourceId, pointId);
+        if (!connection) {
+          notify('Esa conexión ya existe o crearía un ciclo');
+          return false;
+        }
+        const source = clip.rig.points.find((item) => item.id === rigConnectSourceId);
+        rigConnectSourceId = '';
+        commitRigDraft(clip, draft, `${source?.name || 'Punto'} conectado con ${point.name}`);
+        return true;
+      }
+    }
+    drawMain();
+    emitRigChange();
+    return true;
+  }
+  function createRigPointAt(location, connectTo = '') {
+    const clip = editableBonesClip();
+    if (!clip) return null;
+    const rig = ensureClipRig(clip);
+    if (rig.points.length >= 256) return notify('Máximo de 256 puntos alcanzado'), null;
+    const draft = cloneRig(rig);
+    const point = addRigPoint(draft, {
+      x: location.x,
+      y: location.y,
+      name: `Punto ${draft.points.length + 1}`,
+      role: connectTo ? 'joint' : 'pivot',
+    });
+    if (!point) return null;
+    if (connectTo && !connectRigPoints(draft, connectTo, point.id)) return notify('No se pudo conectar el nuevo punto'), null;
+    if (activeRigLayerId) setPointAssociation(draft, activeRigLayerId, point.id, true);
+    captureRigPose(draft, currentRigFrame(clip));
+    activeRigPointId = point.id;
+    commitRigDraft(clip, draft, `${point.name} añadido${activeRigLayerId ? ' y vinculado a la capa seleccionada' : ''}`);
+    return point;
+  }
+  function addChildRigPoint() {
+    const clip = editableBonesClip();
+    const source = clip?.rig?.points.find((point) => point.id === activeRigPointId);
+    if (!clip || !source) return notify('Selecciona un punto de origen primero');
+    const positions = positionsAtFrame(clip.rig, currentRigFrame(clip));
+    const origin = positions[source.id] || source;
+    return createRigPointAt({ x: origin.x + 80, y: origin.y + 80 }, source.id);
+  }
+  function deleteActiveRigPoint() {
+    const clip = editableBonesClip();
+    if (!clip?.rig || !activeRigPointId) return notify('Selecciona un punto primero');
+    const draft = cloneRig(clip.rig);
+    if (!removeRigPoint(draft, activeRigPointId)) return;
+    activeRigPointId = '';
+    rigConnectSourceId = '';
+    commitRigDraft(clip, draft, 'Punto y sus asociaciones eliminados');
+  }
+  function deleteRigConnection(connectionId) {
+    const clip = editableBonesClip();
+    if (!clip?.rig) return;
+    const draft = cloneRig(clip.rig);
+    if (!removeRigConnection(draft, connectionId)) return;
+    commitRigDraft(clip, draft, 'Conexión eliminada; los puntos se conservan');
+  }
+  function insertRigJoint(connectionId) {
+    const clip = editableBonesClip();
+    if (!clip?.rig) return;
+    const connection = clip.rig.connections.find((item) => item.id === connectionId);
+    if (!connection) return;
+    const before = positionsAtFrame(clip.rig, currentRigFrame(clip));
+    const draft = cloneRig(clip.rig);
+    const joint = insertJointOnConnection(draft, connectionId);
+    if (!joint) return notify('No se pudo insertar la articulación');
+    const midpoint = {
+      x: ((before[connection.from]?.x ?? 0) + (before[connection.to]?.x ?? 0)) / 2,
+      y: ((before[connection.from]?.y ?? 0) + (before[connection.to]?.y ?? 0)) / 2,
+    };
+    const positions = positionsAtFrame(draft, currentRigFrame(clip));
+    positions[joint.id] = midpoint;
+    writeRigPositions(draft, currentRigFrame(clip), positions);
+    const layerIds = new Set([...pointLayerIds(clip.rig, connection.from), ...pointLayerIds(clip.rig, connection.to)]);
+    layerIds.forEach((layerId) => setPointAssociation(draft, layerId, joint.id, true));
+    activeRigPointId = joint.id;
+    commitRigDraft(clip, draft, 'Articulación insertada en el punto medio');
+  }
+  function setActiveRigPointRole(role) {
+    const clip = editableBonesClip();
+    if (!clip?.rig || !['pivot', 'joint', 'end'].includes(role)) return;
+    const draft = cloneRig(clip.rig);
+    const point = draft.points.find((item) => item.id === activeRigPointId);
+    if (!point) return notify('Selecciona un punto primero');
+    point.role = role;
+    commitRigDraft(clip, draft, `Función del punto: ${role === 'pivot' ? 'pivote' : role === 'joint' ? 'articulación' : 'extremo'}`);
+  }
+  function changeRigAssociation(layerId, pointId, associated) {
+    const clip = editableBonesClip();
+    if (!clip) return;
+    const rig = ensureClipRig(clip);
+    const draft = cloneRig(rig);
+    if (!setPointAssociation(draft, layerId, pointId, associated)) return;
+    activeRigLayerId = layerId;
+    activeRigPointId = pointId;
+    commitRigDraft(clip, draft, associated ? 'Punto asociado a la capa' : 'Asociación eliminada; la capa no se duplica');
+  }
+  function changePrimaryRigPoint(layerId, pointId) {
+    const clip = editableBonesClip();
+    if (!clip?.rig) return;
+    const draft = cloneRig(clip.rig);
+    if (!setPrimaryPoint(draft, layerId, pointId)) return notify('Asocia el punto a la capa antes de hacerlo principal');
+    activeRigLayerId = layerId;
+    activeRigPointId = pointId;
+    commitRigDraft(clip, draft, 'Punto principal de transformación actualizado');
+  }
+  function changeRigLayerMode(layerId, mode) {
+    const clip = editableBonesClip();
+    if (!clip) return;
+    const rig = ensureClipRig(clip);
+    const draft = cloneRig(rig);
+    const binding = setLayerMode(draft, layerId, mode);
+    activeRigLayerId = layerId;
+    commitRigDraft(clip, draft, mode === 'deform'
+      ? `Deformable: malla no destructiva${binding.pointIds.length < 3 ? ' (necesita 3 puntos para deformar)' : ''}`
+      : 'Transformación rígida: se conservan forma y escala');
+  }
+  function changeRigMeshResolution(layerId, columns, rows) {
+    const clip = editableBonesClip();
+    if (!clip?.rig) return;
+    const draft = cloneRig(clip.rig);
+    setMeshResolution(draft, layerId, columns, rows);
+    commitRigDraft(clip, draft, `Malla actualizada: ${Math.round(columns)} × ${Math.round(rows)}`);
+  }
+  function translateActiveRig(dx, dy) {
+    const clip = editableBonesClip();
+    const binding = selectedRigBinding(clip);
+    if (!clip?.rig || !binding?.pointIds.length) return notify('Selecciona una capa con puntos asociados');
+    const draft = cloneRig(clip.rig);
+    translateRigPoints(draft, binding.pointIds, { x: dx, y: dy }, currentRigFrame(clip));
+    commitRigDraft(clip, draft, 'Desplazamiento registrado en la pose', [binding.layerId]);
+  }
+  function rotateActiveRig(degrees) {
+    const clip = editableBonesClip();
+    const binding = selectedRigBinding(clip);
+    if (!clip?.rig || !binding?.pointIds.length || !binding.primaryPointId) return notify('Selecciona una capa y su punto principal');
+    const draft = cloneRig(clip.rig);
+    rotateRigPoints(draft, binding.pointIds, binding.primaryPointId, degrees, currentRigFrame(clip));
+    commitRigDraft(clip, draft, `Rotación de ${degrees}° registrada en la pose`, [binding.layerId]);
+  }
+  function resetActiveRigPose() {
+    const clip = editableBonesClip();
+    const binding = selectedRigBinding(clip);
+    if (!clip?.rig || !binding?.pointIds.length) return notify('Selecciona una capa con puntos asociados');
+    const frame = currentRigFrame(clip);
+    const base = basePositions(clip.rig);
+    const draft = cloneRig(clip.rig);
+    const positions = positionsAtFrame(draft, frame);
+    binding.pointIds.forEach((id) => { if (base[id]) positions[id] = { ...base[id] }; });
+    writeRigPositions(draft, frame, positions);
+    commitRigDraft(clip, draft, 'Puntos restablecidos en este fotograma', [binding.layerId]);
+  }
+  function hitTestRigPoint(location) {
+    const clip = editableBonesClip();
+    if (!clip?.rig || !rigInteractionEnabled) return null;
+    const positions = positionsAtFrame(clip.rig, currentRigFrame(clip));
+    for (let index = clip.rig.points.length - 1; index >= 0; index -= 1) {
+      const point = clip.rig.points[index];
+      const position = positions[point.id] || point;
+      if (Math.hypot(location.x - position.x, location.y - position.y) <= 15) return point;
+    }
+    return null;
+  }
+  function moveActiveRigPoint(location) {
+    const clip = editableBonesClip();
+    if (!clip?.rig || !rigDrag) return;
+    if (!rigDrag.history) {
+      pushHistory();
+      rigDrag.history = true;
+      if (rigDrag.layerId) prepareLegacyLayersForRig(clip, [rigDrag.layerId]);
+    }
+    const binding = rigDrag.layerId ? layerBinding(clip.rig, rigDrag.layerId) : null;
+    moveRigPoint(clip.rig, rigDrag.pointId, location, rigDrag.frame, binding || undefined);
+    drawMain();
+    emitRigChange();
+  }
+  function drawPointRig() {
+    const clip = editableBonesClip();
+    const guideContext = rigctx;
+    if (!bonesMode || !rigInteractionEnabled || !clip?.rig || !guideContext) return;
+    const frame = currentRigFrame(clip);
+    const positions = positionsAtFrame(clip.rig, frame);
+    const layers = getClipSublayers(clip);
+    // El lienzo lógico puede verse mucho más pequeño (móvil): compensamos para
+    // que los grosores se lean igual en pantalla sin depender del zoom.
+    const shownWidth = pointRigCanvas.clientWidth || W;
+    const density = Math.max(1, Math.min(6, W / shownWidth));
+    const px = (value) => value * density;
+    const selectedBinding = activeRigLayerId ? layerBinding(clip.rig, activeRigLayerId) : null;
+    const layerColor = (layerId) => {
+      const index = layers.findIndex((layer) => layer.id === layerId);
+      return RIG_LAYER_COLORS[Math.max(0, index) % RIG_LAYER_COLORS.length];
+    };
+    guideContext.save();
+    guideContext.lineCap = 'round';
+    guideContext.lineJoin = 'round';
+    guideContext.setLineDash([]);
+
+    // Silueta cyan inspirada en la referencia. El trazo oscuro exterior es
+    // sutil y mantiene la lectura tanto sobre papel blanco como sobre tinta.
+    clip.rig.connections.forEach((connection) => {
+      const from = positions[connection.from];
+      const to = positions[connection.to];
+      if (!from || !to) return;
+      const highlighted = selectedBinding?.pointIds.includes(connection.from)
+        && selectedBinding.pointIds.includes(connection.to);
+      const alpha = activeRigLayerId ? (highlighted ? 0.96 : 0.22) : 0.82;
+      guideContext.beginPath();
+      guideContext.moveTo(from.x, from.y);
+      guideContext.lineTo(to.x, to.y);
+      guideContext.globalAlpha = alpha * 0.42;
+      guideContext.strokeStyle = '#06272d';
+      guideContext.lineWidth = px(highlighted ? 8.4 : 6.6);
+      guideContext.stroke();
+      guideContext.globalAlpha = alpha;
+      guideContext.strokeStyle = highlighted ? '#20ddd4' : '#12bdb7';
+      guideContext.lineWidth = px(highlighted ? 5.2 : 4.2);
+      guideContext.stroke();
+    });
+
+    clip.rig.points.forEach((point) => {
+      const position = positions[point.id] || point;
+      const layerIds = pointLayerIds(clip.rig, point.id);
+      const belongsToSelected = Boolean(selectedBinding?.pointIds.includes(point.id));
+      const selected = point.id === activeRigPointId;
+      const connecting = point.id === rigConnectSourceId;
+      const primary = selectedBinding?.primaryPointId === point.id;
+      const alpha = selected || connecting ? 1 : activeRigLayerId ? (belongsToSelected ? 1 : 0.22) : 0.88;
+
+      // Cada asociación ocupa un segmento del halo. Así muchos vínculos no
+      // producen cilindros de anillos ni ocultan el nodo cyan.
+      const segment = Math.PI * 2 / Math.max(1, layerIds.length);
+      const gap = layerIds.length > 1 ? Math.min(0.2, segment * 0.18) : 0;
+      layerIds.forEach((layerId, index) => {
+        guideContext.globalAlpha = alpha * 0.9;
+        guideContext.strokeStyle = layerColor(layerId);
+        guideContext.lineWidth = px(belongsToSelected ? 3.1 : 2.4);
+        guideContext.beginPath();
+        guideContext.arc(position.x, position.y, px(selected ? 14.5 : 12.5),
+          -Math.PI / 2 + index * segment + gap / 2,
+          -Math.PI / 2 + (index + 1) * segment - gap / 2);
+        guideContext.stroke();
+      });
+
+      const radius = px(selected || connecting ? 9.5 : point.role === 'pivot' ? 8.5 : point.role === 'joint' ? 7.5 : 6.5);
+      guideContext.globalAlpha = alpha;
+      guideContext.fillStyle = connecting ? '#ffe08a' : selected ? '#ffb38a' : layerIds.length ? '#18d7cf' : '#8b9aa3';
+      guideContext.strokeStyle = selected || connecting ? '#fff5ec' : '#073c44';
+      guideContext.lineWidth = px(selected || connecting ? 2.6 : 1.8);
+      guideContext.beginPath();
+      guideContext.arc(position.x, position.y, radius, 0, Math.PI * 2);
+      guideContext.fill();
+      guideContext.stroke();
+      if (primary) {
+        guideContext.beginPath();
+        guideContext.arc(position.x, position.y, px(2.5), 0, Math.PI * 2);
+        guideContext.fillStyle = selected || connecting ? '#07333a' : '#eafffd';
+        guideContext.fill();
+      }
+
+      // Solo el punto consultado lleva nombre; el resto del esqueleto queda limpio.
+      if (selected) {
+        guideContext.globalAlpha = 1;
+        guideContext.font = `600 ${Math.round(px(13))}px system-ui, sans-serif`;
+        guideContext.textAlign = 'left';
+        guideContext.textBaseline = 'middle';
+        const labelWidth = guideContext.measureText(point.name).width + px(8);
+        const labelX = Math.max(px(6), Math.min(W - labelWidth - px(6), position.x + px(17)));
+        const labelY = Math.max(px(14), Math.min(H - px(10), position.y - px(16)));
+        guideContext.strokeStyle = 'rgba(5, 18, 24, 0.88)';
+        guideContext.lineWidth = px(3);
+        guideContext.strokeText(point.name, labelX, labelY);
+        guideContext.fillStyle = '#f4fffd';
+        guideContext.fillText(point.name, labelX, labelY);
+      }
+    });
+    guideContext.restore();
+  }
+
+  // Interfaz pública estrechamente tipada en src/rig/bridge.ts. El motor sigue
+  // siendo propietario de los datos; React solo solicita comandos y snapshots.
+  window.CinnamonRigBridge = {
+    getSnapshot: rigSnapshot,
+    setPanelOpen: setRigPanelOpen,
+    setTool: setRigTool,
+    selectLayer: selectRigLayer,
+    selectPoint: (pointId) => selectRigPoint(pointId, false),
+    addChild: addChildRigPoint,
+    deletePoint: deleteActiveRigPoint,
+    deleteConnection: deleteRigConnection,
+    insertJoint: insertRigJoint,
+    setPointRole: setActiveRigPointRole,
+    setAssociation: changeRigAssociation,
+    setPrimaryPoint: changePrimaryRigPoint,
+    setLayerMode: changeRigLayerMode,
+    setMeshResolution: changeRigMeshResolution,
+    translate: translateActiveRig,
+    rotate: rotateActiveRig,
+    resetPose: resetActiveRigPose,
+  };
+  window.dispatchEvent(new CustomEvent('cinnamon:rig-ready'));
 
   // ---- Herramienta Texto + importación de fuentes TTF/OTF ----------------
   function syncTextFontOptions() {
@@ -5531,7 +6173,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     reader.readAsDataURL(file);
   });
   $('#stageWrap').addEventListener('pointerdown', (event) => {
-    if (isPlaying || event.target.closest('button,input,canvas:not(#artCanvas)')) return;
+    if (isPlaying || event.target.closest('button,input,select,textarea,.point-rig-panel,#bonesFabPanel,#bonesFab,canvas:not(#artCanvas)')) return;
     const location = point(event);
     const insideCanvas = location.x >= 0 && location.y >= 0 && location.x < W && location.y < H;
     const editableLayer = timelineMode === 'frames' && isEditableClip(activeClip()) ? activeSublayer() : null;
@@ -5539,9 +6181,42 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       notify(`${editableLayer.name} está bloqueada; desbloquéala para editar`);
       return;
     }
-    if (bonesMode && insideCanvas && !navigationMode) {
+    if (bonesMode && editableBonesClip() && insideCanvas && !navigationMode) {
       $('#stageWrap').setPointerCapture(event.pointerId);
       activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (rigInteractionEnabled) {
+        const rigLocation = transformPointFromEvent(event);
+        const rigPoint = hitTestRigPoint(rigLocation);
+        if (rigTool === 'add') {
+          createRigPointAt(rigLocation);
+          return;
+        }
+        if (rigTool === 'connect') {
+          if (rigPoint) selectRigPoint(rigPoint.id, true);
+          else notify('Toca un punto visible para crear la conexión');
+          return;
+        }
+        if (rigPoint) {
+          selectRigPoint(rigPoint.id, true);
+          const clip = editableBonesClip();
+          const associations = clip?.rig ? pointLayerIds(clip.rig, rigPoint.id) : [];
+          const binding = associations.includes(activeRigLayerId)
+            ? layerBinding(clip.rig, activeRigLayerId)
+            : layerBinding(clip.rig, associations[0] || '');
+          gestureMode = 'rig';
+          rigDrag = {
+            pointerId: event.pointerId,
+            pointId: rigPoint.id,
+            layerId: binding?.layerId || '',
+            frame: currentRigFrame(clip),
+            history: false,
+          };
+          const layerNames = associations.map((id) => getClipSublayers(clip).find((layer) => layer.id === id)?.name).filter(Boolean);
+          notify(layerNames.length ? `${rigPoint.name} · ${layerNames.join(', ')}` : `${rigPoint.name} · sin capa asociada`);
+          return;
+        }
+        return;
+      }
       const bone = hitTestBone(location);
       if (bone) {
         activeBoneId = bone.id;
@@ -5662,6 +6337,10 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       updateRulerGuideDrag(point(event));
       return;
     }
+    if (gestureMode === 'rig' && rigDrag && activePointers.has(event.pointerId)) {
+      moveActiveRigPoint(transformPointFromEvent(event));
+      return;
+    }
     if (gestureMode === 'bone' && boneDrag && activePointers.has(event.pointerId)) {
       const bone = clipBones().find((item) => item.id === boneDrag.boneId);
       if (!bone) {
@@ -5761,6 +6440,19 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   function endPointer(event) {
     const wasPinching = gestureMode === 'pinch';
+    if (gestureMode === 'rig') {
+      const posed = Boolean(rigDrag?.history);
+      rigDrag = null;
+      gestureMode = 'none';
+      activePointers.delete(event.pointerId);
+      if (posed) {
+        syncFrameData();
+        persist();
+        emitRigChange();
+        notify('Pose de puntos registrada en el fotograma');
+      }
+      return;
+    }
     if (gestureMode === 'bone') {
       const posed = !!boneDrag?.history;
       const moved = boneDrag?.mode === 'move';
@@ -7089,7 +7781,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         // (keyframes fraccionarios), no en el índice entero del fotograma.
         const layerTransform = transformAtFrame(layer, layerIsFreeLayer(layer) ? localTime : frameIndex);
         const motionTransform = motionTransformForLayer(clip, layer, frameNumber);
-        drawTransformedImage(context, image, composeTransforms(layerTransform, motionTransform),
+        drawLayerImageWithRig(context, image, clip, layer, localTime,
+          composeTransforms(layerTransform, motionTransform),
           Math.max(0, Math.min(1, Number(layer.opacity) || 0)));
       }
     }
@@ -7319,6 +8012,96 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const file = await Filesystem.writeFile({ path: name, data, directory: Directory.Cache });
     await Share.share({ title: name, files: [file.uri], dialogTitle });
   }
+  // ---- Carpeta de exportación recordada -----------------------------------
+  let rememberedExportFolder = null;
+  let exportFolderPermission = 'unknown';
+  let activeExportFolder = null;
+  function exportFolderLabel(handle = rememberedExportFolder) {
+    return handle?.name?.trim() || (handle ? 'Carpeta elegida' : 'Descargas del navegador');
+  }
+  function syncExportFolderUI() {
+    const row = $('#exportFolderRow');
+    if (!row) return;
+    const supported = !Capacitor.isNativePlatform() && folderExportSupported();
+    row.hidden = !supported;
+    if (!supported) return;
+    const name = $('#exportFolderName');
+    const status = $('#exportFolderStatus');
+    const forget = $('#exportFolderForgetBtn');
+    const pick = $('#exportFolderPickBtn');
+    if (!name || !status || !forget || !pick) return;
+    if (rememberedExportFolder) {
+      name.textContent = exportFolderLabel();
+      status.textContent = exportFolderPermission === 'granted'
+        ? 'Se reutilizará sin volver a preguntar.'
+        : 'El navegador pedirá permiso la próxima vez que exportes.';
+      pick.textContent = 'Cambiar';
+      forget.hidden = false;
+    } else {
+      name.textContent = 'Descargas del navegador';
+      status.textContent = 'Elige una carpeta para reutilizarla en las próximas exportaciones.';
+      pick.textContent = 'Elegir carpeta';
+      forget.hidden = true;
+    }
+  }
+  async function loadExportFolder() {
+    if (Capacitor.isNativePlatform() || !folderExportSupported()) {
+      syncExportFolderUI();
+      return;
+    }
+    const handle = await getRememberedFolder().catch(() => null);
+    rememberedExportFolder = handle;
+    // Solo consulta: pedir permiso aquí rompería la regla de gesto del usuario.
+    exportFolderPermission = handle ? await queryFolderPermission(handle).catch(() => 'prompt') : 'unknown';
+    syncExportFolderUI();
+  }
+  async function pickExportFolder() {
+    if (!folderExportSupported()) {
+      notify('Este navegador no permite elegir carpeta; se usará la descarga');
+      return;
+    }
+    try {
+      const handle = await chooseExportFolder();
+      if (!handle) return;
+      rememberedExportFolder = handle;
+      exportFolderPermission = await requestFolderPermission(handle);
+      syncExportFolderUI();
+      notify(exportFolderPermission === 'granted'
+        ? `Carpeta recordada: ${exportFolderLabel(handle)}`
+        : 'Carpeta elegida; el navegador pedirá permiso al guardar');
+      // Si ya había una exportación esperando, continúa directamente en ella.
+      if (pendingMediaExport) await saveMediaExport('file');
+    } catch (error) {
+      console.warn('No se pudo elegir la carpeta de exportación', error);
+      notify('No se pudo usar esa carpeta; se guardará como descarga');
+    }
+  }
+  async function resolveExportFolder() {
+    if (Capacitor.isNativePlatform() || !folderExportSupported()) return null;
+    const handle = rememberedExportFolder || await reuseExportFolder().catch(() => null);
+    if (!handle) {
+      rememberedExportFolder = null;
+      exportFolderPermission = 'unknown';
+      syncExportFolderUI();
+      return null;
+    }
+    try {
+      // Dentro del gesto del usuario: el navegador puede pedir permiso aquí.
+      exportFolderPermission = await requestFolderPermission(handle);
+    } catch {
+      exportFolderPermission = 'denied';
+    }
+    if (exportFolderPermission === 'denied') {
+      await forgetExportFolder().catch(() => {});
+      rememberedExportFolder = null;
+      syncExportFolderUI();
+      notify('Permiso de carpeta denegado; se guardará como descarga');
+      return null;
+    }
+    rememberedExportFolder = handle;
+    syncExportFolderUI();
+    return exportFolderPermission === 'granted' ? handle : null;
+  }
   async function deliverExport(name, data, mimeType, destination = 'file') {
     const payload = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
     if (Capacitor.isNativePlatform()) {
@@ -7335,6 +8118,17 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     }
     const blob = data instanceof Blob ? data : (typeof data === 'string' && data.startsWith('data:')
       ? await (await fetch(data)).blob() : new Blob([data], { type: mimeType }));
+    // Reutiliza la carpeta recordada sin abrir el selector otra vez.
+    if (destination === 'file' && activeExportFolder) {
+      try {
+        await writeFileToFolder(activeExportFolder, name, blob);
+        notify(`Guardado en ${exportFolderLabel(activeExportFolder)}/${name}`);
+        return;
+      } catch (error) {
+        console.warn('No se pudo escribir en la carpeta recordada; se descarga', error);
+        notify('La carpeta ya no está disponible; se guardó como descarga');
+      }
+    }
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -7345,8 +8139,8 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   function openExportDestination(type) {
     pendingMediaExport = type;
-    $('#exportMenu').hidden = true;
-    $('#exportBtn').setAttribute('aria-expanded', 'false');
+    closeExportMenu();
+    syncExportFolderUI();
     $('#exportDestinationTitle').textContent = type === 'image' ? 'Guardar imagen' : 'Guardar vídeo';
     const mediaName = type === 'image' ? 'La imagen' : 'El vídeo';
     const destinationNote = Capacitor.isNativePlatform()
@@ -7362,8 +8156,13 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     $('#exportDestinationModal').hidden = true;
     const type = pendingMediaExport;
     pendingMediaExport = '';
-    if (type === 'image') await exportPng(destination);
-    if (type === 'video') await exportMp4(destination);
+    activeExportFolder = destination === 'file' ? await resolveExportFolder() : null;
+    try {
+      if (type === 'image') await exportPng(destination);
+      if (type === 'video') await exportMp4(destination);
+    } finally {
+      activeExportFolder = null;
+    }
   }
   $('#closeExportDestination').addEventListener('click', () => { $('#exportDestinationModal').hidden = true; });
   $('#exportDestinationModal').addEventListener('click', (event) => {
@@ -7371,6 +8170,15 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   });
   $('#saveAsFileBtn').addEventListener('click', () => saveMediaExport('file'));
   $('#saveToGalleryBtn').addEventListener('click', () => saveMediaExport('gallery'));
+  $('#exportFolderPickBtn')?.addEventListener('click', () => { pickExportFolder(); });
+  $('#exportFolderForgetBtn')?.addEventListener('click', async () => {
+    await forgetExportFolder().catch(() => {});
+    rememberedExportFolder = null;
+    exportFolderPermission = 'unknown';
+    syncExportFolderUI();
+    notify('Se volverá a usar la descarga del navegador');
+  });
+  loadExportFolder();
   function bytesToBase64(value) {
     const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
     let binary = '';
@@ -7391,6 +8199,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   async function exportPng(destination = 'file') {
     if (exportInProgress) return;
     exportInProgress = true;
+    setExportProgress(true);
     const frame = currentCompositeFrame();
     const name = numberedExportName('png', `fotograma-${String(Math.floor(frame) + 1).padStart(2, '0')}`);
     try {
@@ -7401,21 +8210,21 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       notify('No se pudo exportar el fotograma');
     } finally {
       exportInProgress = false;
-      $('#exportMenu').hidden = true;
-      $('#exportBtn').setAttribute('aria-expanded', 'false');
+      setExportProgress(false);
+      closeExportMenu();
     }
   }
   async function exportMp4(destination = 'file') {
     if (exportInProgress) return;
     exportInProgress = true;
+    setExportProgress(true);
     let output = null;
     let finalized = false;
     const exportButton = $('#exportBtn');
     const pngButton = $('#exportPngBtn');
     const mp4Button = $('#exportMp4Btn');
-    [exportButton, pngButton, mp4Button].forEach((button) => { button.disabled = true; });
-    $('#exportMenu').hidden = true;
-    exportButton.setAttribute('aria-expanded', 'false');
+    [exportButton, pngButton, mp4Button].forEach((button) => { if (button) button.disabled = true; });
+    closeExportMenu();
     $('#videoExportModal').hidden = false;
     setExportStatus('Preparando exportación…');
     await new Promise((resolve) => requestAnimationFrame(resolve));
@@ -7427,11 +8236,16 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     const audioTracks = [];
     try {
       setExportStatus(`Preparando ${totalFrames} fotogramas…`);
-      if (!await canEncodeVideo('avc')) throw new Error('Este dispositivo no admite codificación de vídeo H.264.');
+      // H.264 es el códec con más compatibilidad externa; VP9/AV1 dentro de
+      // MP4 cubren equipos donde el codificador H.264 no está disponible.
+      const videoCodec = await getFirstEncodableVideoCodec(['avc', 'vp9', 'av1'], {
+        width: W, height: H, frameRate: exportFps, quality: new Quality('medium'),
+      });
+      if (!videoCodec) throw new Error('Este dispositivo no admite codificación de vídeo MP4 (H.264, VP9 ni AV1).');
       const preparedAudio = await prepareAudioTracks(totalFrames);
       const videoCanvas = makeCanvas();
       const videoSource = new CanvasSource(videoCanvas, {
-        codec: 'avc', quality: new Quality('medium'), keyFrameInterval: 2,
+        codec: videoCodec, quality: new Quality('medium'), keyFrameInterval: 2,
       });
       output = new Output({ format: new Mp4OutputFormat(), target });
       output.addVideoTrack(videoSource, { name: projectName });
@@ -7465,38 +8279,48 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       finalized = true;
       const buffer = target.buffer;
       if (!buffer) throw new Error('El MP4 quedó vacío.');
+      // Nunca entregamos un archivo .mp4 con otro contenido: comprobamos el
+      // contenedor y la duración real antes de guardarlo.
+      const probe = assertPlayableMp4(buffer, totalFrames, exportFps);
       const name = numberedExportName('mp4', 'animacion');
       await deliverExport(name, buffer, 'video/mp4', destination);
+      notify(videoCodec === 'avc'
+        ? `MP4 listo · ${totalFrames} fotogramas · ${probe.durationSeconds.toFixed(2)} s`
+        : `MP4 listo en ${videoCodec.toUpperCase()} · H.264 no disponible en este equipo`);
     } catch (error) {
       console.error('Error al exportar MP4:', error);
-      notify(error?.message?.includes('H.264')
-        ? 'Este dispositivo no permite exportar MP4 con H.264'
+      notify(error?.message?.includes('MP4') || error?.message?.includes('códec')
+        ? error.message
         : 'No se pudo generar el MP4. Revisa la compatibilidad del navegador.');
     } finally {
       if (output && !finalized) await output.cancel().catch(() => {});
-      [exportButton, pngButton, mp4Button].forEach((button) => { button.disabled = false; });
+      [exportButton, pngButton, mp4Button].forEach((button) => { if (button) button.disabled = false; });
       exportInProgress = false;
+      setExportProgress(false);
       setExportStatus('');
       $('#videoExportModal').hidden = true;
-      $('#exportMenu').hidden = true;
-      exportButton.setAttribute('aria-expanded', 'false');
+      closeExportMenu();
     }
   }
-  $('#exportBtn').addEventListener('click', (event) => {
-    event.stopPropagation();
-    if (exportInProgress) return;
+  function setExportButtonExpanded(expanded) {
+    $('#exportBtn')?.setAttribute('aria-expanded', String(expanded));
+  }
+  function closeExportMenu() {
+    // React owns the portal and its open state. Keeping the DOM hidden as well
+    // makes the legacy engine safe during the same event turn.
+    window.dispatchEvent(new CustomEvent('cinnamon:export-close'));
     const menu = $('#exportMenu');
-    menu.hidden = !menu.hidden;
-    event.currentTarget.setAttribute('aria-expanded', String(!menu.hidden));
-  });
-  $('#exportProjectBtn').addEventListener('click', exportProjectFile);
-  $('#exportPngBtn').addEventListener('click', () => openExportDestination('image'));
-  $('#exportMp4Btn').addEventListener('click', () => openExportDestination('video'));
-  document.addEventListener('pointerdown', (event) => {
-    if (!event.target.closest('.export-menu-wrap')) {
-      $('#exportMenu').hidden = true;
-      $('#exportBtn').setAttribute('aria-expanded', 'false');
-    }
+    if (menu) menu.hidden = true;
+    setExportButtonExpanded(false);
+  }
+  function setExportProgress(value) {
+    window.dispatchEvent(new CustomEvent('cinnamon:export-progress', { detail: value }));
+  }
+  window.addEventListener('cinnamon:export-action', (event) => {
+    if (exportInProgress) return;
+    if (event.detail === 'project') exportProjectFile();
+    else if (event.detail === 'image') openExportDestination('image');
+    else if (event.detail === 'video') openExportDestination('video');
   });
   function currentProjectFile() {
     updateActiveRecord();
@@ -7510,16 +8334,20 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
   }
   async function exportProjectFile() {
     if (exportInProgress) return;
-    const content = JSON.stringify(currentProjectFile());
-    const name = numberedExportName('cinnamon.json', 'proyecto');
+    exportInProgress = true;
+    setExportProgress(true);
     try {
+      const content = JSON.stringify(currentProjectFile());
+      const name = numberedExportName('cinnamon.json', 'proyecto');
       await deliverExport(name, new Blob([content], { type: 'application/json' }), 'application/json', 'file');
     } catch (error) {
       console.error(error);
       notify('No se pudo exportar el proyecto');
+    } finally {
+      exportInProgress = false;
+      setExportProgress(false);
+      closeExportMenu();
     }
-    $('#exportMenu').hidden = true;
-    $('#exportBtn').setAttribute('aria-expanded', 'false');
   }
 
   function defaultBrushSettings() {
@@ -7704,6 +8532,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       resetEditorScroll();
       return;
     }
+    if (rigPanelOpen) setRigPanelOpen(false);
     persist();
     stopPlayback();
     clearVideoElements();
@@ -7978,11 +8807,17 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
         frameTextBases = state.frameBases.map((base) => (base ? base : null));
       }
       if (Array.isArray(state.bones) && isEditableClip(clip)) clip.bones = state.bones.map((bone) => ({ ...bone }));
+      if ('rig' in state && isEditableClip(clip)) {
+        if (state.rig) clip.rig = cloneRig(state.rig);
+        else delete clip.rig;
+      }
       if ('bind' in state) {
         if (state.bind) layer.bind = { ...state.bind };
         else delete layer.bind;
       }
       if (activeBoneId && !(clip.bones || []).some((bone) => bone.id === activeBoneId)) activeBoneId = '';
+      if (activeRigPointId && !(clip.rig?.points || []).some((point) => point.id === activeRigPointId)) activeRigPointId = '';
+      if (activeRigLayerId && !(clip.rig?.layers || []).some((binding) => binding.layerId === activeRigLayerId)) activeRigLayerId = '';
       setSublayerFrames(clip, layer, serializeFrames());
       if (Array.isArray(state.frameDurationSeconds)) setSublayerDurationsFromSeconds(clip, layer, state.frameDurationSeconds, fps);
       else if (Array.isArray(state.frameDurations)) setSublayerDurations(clip, layer, state.frameDurations);
@@ -8013,6 +8848,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
     syncFrameData();
     renderClips();
     persist();
+    emitRigChange();
   }
   $('#undoBtn').addEventListener('click', () => applyHistory(undoStack, redoStack));
   $('#redoBtn').addEventListener('click', () => applyHistory(redoStack, undoStack));
@@ -8337,7 +9173,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
       $('#resourcesModal').hidden = true;
       if (!$('#imagePlacementModal').hidden) closeImagePlacement(false);
       $('#shapeMenu').hidden = true;
-      $('#exportMenu').hidden = true;
+      closeExportMenu();
       if (bonesMode) setWorkMode('normal');
       setFrameActionsMenu(false);
       if (activeStretchBarFrame !== null) {
@@ -8589,6 +9425,12 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
           angle: Math.max(-360, Math.min(360, Number(bone.angle) || 0)),
           length: Math.max(10, Math.min(600, Number(bone.length) || 110)),
         }));
+        // Extensión aditiva: los proyectos version 1 y la clave de storage no
+        // cambian. Los binds legacy se adaptan al grafo sin eliminar los datos
+        // que todavía necesitan las versiones anteriores de Cinnamon.
+        if (clip.rig || normalizedClip.bones.length || sublayers.some((layer) => layer.bind?.boneId)) {
+          normalizedClip.rig = normalizeRig(clip.rig, normalizedClip.bones, sublayers);
+        }
         if (clip.type === 'reference') normalizedClip.opacity = Math.max(0.05, Math.min(1, Number(clip.opacity) || 0.26));
       }
       if (isMotion) {

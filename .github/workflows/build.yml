@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -84,3 +84,19 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
+
+      # Los artefactos de Actions caducan y no tienen enlace directo para
+      # instalar desde el móvil. Publicamos los APK en una Release.
+      - name: Publish APK release
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: apk-${{ github.sha }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          gh release create "$TAG" \
+            "android/app/build/outputs/apk/debug/app-debug.apk#Cinnamon $VERSION · debug universal" \
+            "android/app/build/outputs/apk/release/app-release.apk#Cinnamon $VERSION · release universal" \
+            --title "APK de prueba · ${GITHUB_SHA::7}" \
+            --notes "APK firmadas con la clave universal. Release y debug comparten huella, así que instalan encima de la versión anterior sin desinstalar. Compiladas desde ${GITHUB_REF_NAME} (${GITHUB_SHA})." \
+            --prerelease

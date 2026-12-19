@@ -41,8 +41,18 @@ const dom = new JSDOM(html, {
         lineTo(x, y) { record('lineTo', { x, y }); },
         arc(x, y, r) { record('arc', { x, y, r }); },
         fillRect(x, y, w, h) { record('fillRect', { x, y, w, h }); },
-        stroke() { record('stroke'); },
-        fill() { record('fill'); },
+        stroke() {
+          record('stroke', canvas.id === 'pointRigCanvas' ? {
+            strokeStyle: target.strokeStyle, lineWidth: target.lineWidth, globalAlpha: target.globalAlpha,
+          } : {});
+        },
+        fill() {
+          record('fill', canvas.id === 'pointRigCanvas' ? {
+            fillStyle: target.fillStyle, globalAlpha: target.globalAlpha,
+          } : {});
+        },
+        fillText(text, x, y) { record('fillText', { text, x, y }); },
+        strokeText(text, x, y) { record('strokeText', { text, x, y }); },
         putImageData() { record('putImageData'); },
       };
       return new Proxy(target, {
@@ -129,6 +139,28 @@ click($('#editClipFramesBtn'));
 await sleep(400);
 const cells = () => $$('.frame-cell');
 check('regresión: se abre el editor de fotogramas', cells().length >= 2, `${cells().length} fotogramas`);
+
+// Regresión de exportación: la barra superior tiene overflow-x:auto y
+// overflow-y:hidden. Un menú absoluto dentro de ella se recorta aunque el
+// handler cambie hidden=false. Debe vivir en un portal fixed fuera de .topbar.
+click($('#exportBtn'));
+await sleep(100);
+{
+  const menu = $('#exportMenu');
+  const style = menu ? window.getComputedStyle(menu) : null;
+  check('regresión: Exportar abre un menú visible fuera del contenedor recortado',
+    Boolean(menu) && menu.hidden === false
+      && $('#exportBtn').getAttribute('aria-expanded') === 'true'
+      && !menu.closest('.topbar') && menu.parentElement === window.document.body
+      && style?.position === 'fixed',
+    menu ? `hidden=${menu.hidden} padre=${menu.parentElement?.tagName} position=${style?.position}` : 'sin menú');
+  click($('#exportPngBtn'));
+  await sleep(100);
+  check('regresión: la acción PNG del menú React llega al flujo de exportación',
+    $('#exportDestinationModal').hidden === false && $('#exportMenu').hidden === true,
+    `destino=${$('#exportDestinationModal').hidden} menú=${$('#exportMenu').hidden}`);
+  click($('#closeExportDestination'));
+}
 
 const unitOf = () => {
   const v = Number.parseFloat(window.getComputedStyle($('#framesViewport')).getPropertyValue('--timeline-unit'));
@@ -432,11 +464,12 @@ check('regresión: la regla dibuja su guía en el lienzo de guía',
   check('regresión: con la regla activa el pincel sigue pintando', painted);
 }
 
-// La guía nunca se pinta en el arte ni en los fotogramas.
+// Las guías y los overlays de edición nunca se pintan en el arte/exportación.
 {
+  const overlayCanvases = new Set([$('#guideCanvas'), $('#pointRigCanvas')]);
   const leaked = window.__canvases.some((c) => (c.__draws || [])
-    .some((d) => d.type === 'drawImage' && d.source === $('#guideCanvas')));
-  check('regresión: la guía no se pinta en ningún fotograma ni en el arte', !leaked);
+    .some((d) => d.type === 'drawImage' && overlayCanvases.has(d.source)));
+  check('regresión: regla y rig no se pintan en ningún fotograma ni en el arte', !leaked);
 }
 
 // Mover la regla desde el agarre central y volver a trazar.
@@ -756,7 +789,7 @@ check('regresión: tocar la capa la adjunta al hueso seleccionado',
 {
   // Arrastrar el hueso raíz (640,360)→(640,250) desde (640,300) hasta
   // (740,360) rota +90°: la capa adjunta debe recibir la pose como keyframe.
-  const guide = $('#guideCanvas');
+  const guide = $('#pointRigCanvas');
   const drawsBefore = (guide.__draws || []).length;
   const opts = { bubbles: true, pointerId: 130, pointerType: 'mouse', clientX: 640, clientY: 300 };
   $('#stageWrap').dispatchEvent(new window.PointerEvent('pointerdown', opts));
@@ -1000,6 +1033,404 @@ check('regresión: la clave fraccionaria se agrega en el cursor',
     !freeStorage.includes('"animationMode":"free"')
     && $('#framesViewport').querySelectorAll('.frame-cell').length > 0
     && $('#freeKeyframeBar').hidden === true);
+}
+
+// ---------------------------------------------------------------------------
+// 10) Rig por puntos: React, grafo, associations, pose, malla y migración
+// ---------------------------------------------------------------------------
+click($('#exitEditorBtn'));
+await sleep(150);
+click($('#newProjectBtn'));
+await sleep(120);
+$('#createProjectName').value = 'Rig UI';
+click($('#confirmCreateProject'));
+await sleep(750);
+click($('#editClipFramesBtn'));
+await sleep(300);
+click($('#sublayersBtn'));
+await sleep(100);
+click($('#addSublayerBtn'));
+await sleep(200);
+click($('#closeSublayers'));
+await sleep(100);
+click($('#modeBonesBtn'));
+await sleep(80);
+click($('#bonesFab'));
+await sleep(80);
+click($('#openPointRigBtn'));
+await sleep(140);
+
+const rigSnapshot = () => window.CinnamonRigBridge.getSnapshot();
+const rigTap = async (pointerId, x, y) => {
+  const init = { pointerId, pointerType: 'mouse', clientX: x, clientY: y };
+  pointer($('#artCanvas'), 'pointerdown', init);
+  pointer($('#artCanvas'), 'pointerup', init);
+  await sleep(90);
+};
+const changeValue = (element, value, type = 'change') => {
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')?.set;
+  if (setter) setter.call(element, String(value));
+  else element.value = String(value);
+  element.dispatchEvent(new window.Event(type, { bubbles: true }));
+};
+const positionsOf = () => Object.fromEntries(rigSnapshot().points.map((point) => [point.id, { x: point.x, y: point.y }]));
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const near = (actual, expected, tolerance = 0.01) => Math.abs(actual - expected) <= tolerance;
+
+check('rig UI: el diálogo React abre con una fila por capa real',
+  !$('#pointRigPanel').hidden && rigSnapshot().open && rigSnapshot().layers.length === 2
+    && $$('#rigLayersList [data-rig-layer-id]').length === 2,
+  `${rigSnapshot().layers.length} capas`);
+
+click($('#rigAddPointBtn'));
+await rigTap(900, 300, 300);
+await rigTap(901, 500, 300);
+await rigTap(902, 300, 500);
+{
+  const snapshot = rigSnapshot();
+  const selectedId = snapshot.selectedLayerId;
+  check('rig UI: la herramienta Punto crea círculos asociables en el lienzo',
+    snapshot.points.length === 3 && snapshot.points.every((point) => point.layerIds.includes(selectedId)),
+    `${snapshot.points.length} puntos · ${snapshot.points.map((point) => point.layerIds.length).join('/')} vínculos`);
+  check('rig UI: varios puntos en la misma capa no duplican su fila',
+    snapshot.layers.length === 2 && $$('#rigLayersList [data-rig-layer-id]').length === 2
+      && snapshot.layers.find((layer) => layer.id === selectedId).binding.pointIds.length === 3);
+}
+
+click($('#rigConnectToolBtn'));
+const [rigA, rigB, rigC] = rigSnapshot().points.map((point) => point.id);
+await rigTap(910, 300, 300);
+await rigTap(911, 500, 300);
+await rigTap(912, 300, 300);
+await rigTap(913, 300, 500);
+check('rig UI: Conectar crea ramificaciones reales entre puntos',
+  rigSnapshot().connections.length === 2
+    && rigSnapshot().connections.filter((connection) => connection.from === rigA).length === 2,
+  `${rigSnapshot().connections.length} conexiones`);
+{
+  const overlay = $('#pointRigCanvas');
+  const guide = $('#guideCanvas');
+  const guideStart = (guide.__draws || []).length;
+  const rigStart = (overlay.__draws || []).length;
+  window.CinnamonRigBridge.selectPoint(rigA);
+  await sleep(100);
+  const draws = (overlay.__draws || []).slice(rigStart);
+  const guideDraws = (guide.__draws || []).slice(guideStart);
+  const strokes = draws.filter((draw) => draw.type === 'stroke');
+  const fills = draws.filter((draw) => draw.type === 'fill');
+  const selectedColor = rigSnapshot().layers.find((layer) => layer.id === rigSnapshot().selectedLayerId)?.color;
+  check('rig UI: el overlay cyan tiene lienzo propio, no intercepta punteros y no ensucia la regla',
+    Boolean(overlay) && overlay !== guide && window.getComputedStyle(overlay).pointerEvents === 'none'
+      && draws.some((draw) => draw.type === 'lineTo') && draws.some((draw) => draw.type === 'arc')
+      && guideDraws.every((draw) => !['lineTo', 'arc', 'fillText', 'strokeText'].includes(draw.type)),
+    `${draws.length} comandos · ${guideDraws.length} en regla`);
+  check('rig UI: la referencia se aplica con líneas cyan, nodos rellenos y halo de pertenencia',
+    strokes.some((draw) => draw.strokeStyle === '#20ddd4' && draw.lineWidth >= 4)
+      && strokes.some((draw) => draw.strokeStyle === '#06272d')
+      && strokes.some((draw) => draw.strokeStyle === selectedColor)
+      && fills.some((draw) => draw.fillStyle === '#18d7cf')
+      && fills.some((draw) => draw.fillStyle === '#ffb38a'),
+    `${strokes.length} trazos/${fills.length} rellenos`);
+  check('rig UI: solo el punto seleccionado muestra etiqueta sobre el personaje',
+    draws.filter((draw) => draw.type === 'fillText').length === 1
+      && draws.filter((draw) => draw.type === 'strokeText').length === 1
+      && draws.find((draw) => draw.type === 'fillText')?.text === rigSnapshot().points.find((point) => point.id === rigA)?.name,
+    draws.find((draw) => draw.type === 'fillText')?.text || 'sin etiqueta');
+}
+// La regla solo repinta su lienzo: el esqueleto sigue visible al moverla.
+{
+  const overlay = $('#pointRigCanvas');
+  const guide = $('#guideCanvas');
+  const overlayBefore = (overlay.__draws || []).length;
+  const guideBefore = (guide.__draws || []).length;
+  click($('#rulerToggle'));
+  await sleep(90);
+  const overlayAfter = (overlay.__draws || []).length;
+  const guideAfter = (guide.__draws || []).length;
+  check('rig UI: activar la regla repinta su guía sin borrar el esqueleto',
+    overlayAfter === overlayBefore && guideAfter > guideBefore,
+    `rig ${overlayBefore}→${overlayAfter} · regla ${guideBefore}→${guideAfter}`);
+  click($('#rulerClearBtn'));
+  await sleep(70);
+}
+click($('#rigConnectionsList [data-insert-joint]'));
+await sleep(120);
+{
+  const snapshot = rigSnapshot();
+  const joint = snapshot.points.find((point) => point.role === 'joint' && near(point.x, 400) && near(point.y, 300));
+  check('rig UI: insertar articulación divide la arista y conserva sus associations',
+    snapshot.points.length === 4 && snapshot.connections.length === 3 && Boolean(joint)
+      && joint.layerIds.includes(snapshot.selectedLayerId),
+    `${snapshot.points.length} puntos · ${snapshot.connections.length} aristas`);
+}
+
+// Asociar el mismo punto a la otra capa y seleccionarlo desde cada panel.
+click($(`[data-rig-layer-id="${rigSnapshot().layers[0].id}"]`));
+await sleep(80);
+changeValue($('#rigAssociationPointSelect'), rigA);
+await sleep(50);
+click($('#rigAddAssociationBtn'));
+await sleep(120);
+{
+  const snapshot = rigSnapshot();
+  const point = snapshot.points.find((item) => item.id === rigA);
+  check('rig UI: asociación muchos a muchos sin duplicar la capa',
+    point.layerIds.length === 2 && snapshot.layers.length === 2
+      && $$('#rigLayersList [data-rig-layer-id]').length === 2,
+    point.layerIds.join(','));
+  const pointButton = $('#rigAssociatedPoints .rig-point-select');
+  if (pointButton) click(pointButton);
+  await sleep(80);
+  check('rig UI: seleccionar un punto consulta todas sus capas',
+    rigSnapshot().selectedPointId === rigA && $('#rigPointLayers').textContent.includes('Capa 1')
+      && $('#rigPointLayers').textContent.includes('Capa 2'), $('#rigPointLayers').textContent);
+  click($(`[data-remove-association="${rigA}"]`));
+  await sleep(100);
+  check('rig UI: eliminar una asociación no elimina ni duplica la capa',
+    rigSnapshot().layers.length === 2 && rigSnapshot().points.find((point) => point.id === rigA).layerIds.length === 1);
+}
+
+// Volver a la capa con cuatro puntos, cambiar rol y punto principal.
+click($(`[data-rig-layer-id="${rigSnapshot().layers[1].id}"]`));
+await sleep(80);
+changeValue($('#rigPointRole'), 'end');
+await sleep(100);
+const primaryButton = $(`[data-primary-point="${rigB}"]`);
+if (primaryButton) click(primaryButton);
+await sleep(100);
+{
+  const snapshot = rigSnapshot();
+  check('rig UI: rol y punto principal son configurables por separado',
+    snapshot.points.find((point) => point.id === rigA).role === 'end'
+      && snapshot.layers[1].binding.primaryPointId === rigB,
+    `${snapshot.points.find((point) => point.id === rigA).role}/${snapshot.layers[1].binding.primaryPointId}`);
+}
+
+const beforeNudge = positionsOf();
+click($('[data-rig-nudge="right"]'));
+await sleep(120);
+{
+  const snapshot = rigSnapshot();
+  const after = positionsOf();
+  check('rig UI: Mover traslada todos los puntos de la capa y guarda la pose',
+    snapshot.layers[1].binding.pointIds.every((id) => near(after[id].x, beforeNudge[id].x + 8) && near(after[id].y, beforeNudge[id].y))
+      && snapshot.poseCount > 0 && snapshot.points.every((point) => Number.isFinite(point.restX)),
+    `${snapshot.poseCount} claves`);
+}
+const beforeRotate = positionsOf();
+const primaryId = rigSnapshot().layers[1].binding.primaryPointId;
+const referenceId = rigSnapshot().layers[1].binding.pointIds.find((id) => id !== primaryId);
+const distanceBeforeRotate = distance(beforeRotate[primaryId], beforeRotate[referenceId]);
+click($('[data-rig-rotate="15"]'));
+await sleep(120);
+const afterRotate = positionsOf();
+check('rig UI: Rotar conserva las distancias de la transformación rígida',
+  near(distance(afterRotate[primaryId], afterRotate[referenceId]), distanceBeforeRotate, 0.01)
+    && !near(afterRotate[referenceId].x, beforeRotate[referenceId].x, 0.01),
+  `${distanceBeforeRotate} → ${distance(afterRotate[primaryId], afterRotate[referenceId])}`);
+click($('#undoBtn'));
+await sleep(160);
+{
+  const undone = positionsOf();
+  check('rig UI: deshacer restaura el grafo de puntos completo',
+    Object.keys(beforeRotate).every((id) => near(undone[id].x, beforeRotate[id].x, 0.01) && near(undone[id].y, beforeRotate[id].y, 0.01)));
+}
+click($('#redoBtn'));
+await sleep(140);
+
+// Malla deformable: solo se mueve el control arrastrado y el rest pose queda intacto.
+changeValue($('#rigLayerMode'), 'deform');
+await sleep(120);
+changeValue($('#rigMeshColumns'), 2, 'input');
+await sleep(100);
+changeValue($('#rigMeshRows'), 2, 'input');
+await sleep(100);
+click($('#rigSelectToolBtn'));
+await sleep(60);
+{
+  const snapshot = rigSnapshot();
+  check('rig UI: el modo Deformable configura una malla real',
+    snapshot.layers[1].binding.mode === 'deform' && snapshot.layers[1].binding.mesh.columns === 2
+      && snapshot.layers[1].binding.mesh.rows === 2 && snapshot.layers[1].binding.mesh.pointIds.length >= 3,
+    JSON.stringify(snapshot.layers[1].binding.mesh));
+}
+const deformTarget = rigSnapshot().layers[1].binding.pointIds.find((id) => id !== rigSnapshot().layers[1].binding.primaryPointId);
+const deformStart = positionsOf()[deformTarget];
+const beforeDeform = positionsOf();
+const restBeforeDeform = Object.fromEntries(rigSnapshot().points.map((point) => [point.id, [point.restX, point.restY]]));
+const artDrawStart = ($('#artCanvas').__draws || []).length;
+pointer($('#artCanvas'), 'pointerdown', { pointerId: 920, pointerType: 'mouse', clientX: deformStart.x, clientY: deformStart.y });
+pointer($('#artCanvas'), 'pointermove', { pointerId: 920, pointerType: 'mouse', clientX: deformStart.x + 35, clientY: deformStart.y + 25 });
+pointer($('#artCanvas'), 'pointerup', { pointerId: 920, pointerType: 'mouse', clientX: deformStart.x + 35, clientY: deformStart.y + 25 });
+await sleep(180);
+{
+  const after = positionsOf();
+  const snapshot = rigSnapshot();
+  const untouched = Object.keys(beforeDeform).filter((id) => id !== deformTarget)
+    .every((id) => near(after[id].x, beforeDeform[id].x, 0.01) && near(after[id].y, beforeDeform[id].y, 0.01));
+  check('rig UI: arrastrar en Deformable mueve solo el control y interpola los demás',
+    near(after[deformTarget].x, deformStart.x + 35, 0.01) && near(after[deformTarget].y, deformStart.y + 25, 0.01) && untouched,
+    JSON.stringify(after[deformTarget]));
+  check('rig UI: deformar no reescribe las coordenadas originales de los puntos',
+    snapshot.points.every((point) => near(point.restX, restBeforeDeform[point.id][0]) && near(point.restY, restBeforeDeform[point.id][1])));
+  const meshDraws = ($('#artCanvas').__draws || []).slice(artDrawStart)
+    .filter((draw) => draw.type === 'drawImage' && draw.source && draw.source.isConnected === false);
+  check('rig UI: la malla se rasteriza desde canvas auxiliar, no sobre el original',
+    meshDraws.length >= 8, `${meshDraws.length} copias triangulares`);
+  const originalSources = meshDraws.map((draw) => draw.source)
+    .flatMap((canvas) => (canvas.__draws || []).filter((draw) => draw.type === 'drawImage').map((draw) => draw.source));
+  window.__rigOriginalCanvases = [...new Set(originalSources)].filter((source) => source && source.__draws);
+  window.__rigOriginalDrawCounts = window.__rigOriginalCanvases.map((canvas) => canvas.__draws.length);
+}
+{
+  const start = positionsOf()[deformTarget];
+  pointer($('#artCanvas'), 'pointerdown', { pointerId: 921, pointerType: 'mouse', clientX: start.x, clientY: start.y });
+  pointer($('#artCanvas'), 'pointermove', { pointerId: 921, pointerType: 'mouse', clientX: start.x + 5, clientY: start.y });
+  pointer($('#artCanvas'), 'pointerup', { pointerId: 921, pointerType: 'mouse', clientX: start.x + 5, clientY: start.y });
+  await sleep(140);
+  check('rig UI: una segunda deformación tampoco escribe en los fotogramas fuente',
+    (window.__rigOriginalCanvases || []).every((canvas, index) => canvas.__draws.length === window.__rigOriginalDrawCounts[index]),
+    `${(window.__rigOriginalCanvases || []).length} fuentes verificadas`);
+}
+
+// Exportación real del camino PNG y del JSON, con la malla activa.
+window.fetch = async () => ({ blob: async () => new window.Blob(['png'], { type: 'image/png' }) });
+window.URL.createObjectURL = (blob) => { window.__lastExportBlob = blob; return 'blob:cinnamon-rig-export'; };
+window.URL.revokeObjectURL = () => {};
+window.HTMLAnchorElement.prototype.click = function clickWithoutNavigation() { window.__lastDownload = this.download; };
+const canvasesBeforeExport = new Set(window.__canvases);
+click($('#exportBtn'));
+await sleep(80);
+click($('#exportPngBtn'));
+await sleep(80);
+click($('#saveAsFileBtn'));
+await sleep(800);
+check('rig UI: Exportar PNG funciona con la malla activa',
+  String(window.__lastDownload || '').endsWith('.png')
+    && [...window.__canvases].filter((canvas) => !canvasesBeforeExport.has(canvas))
+      .some((canvas) => (canvas.__draws || []).filter((draw) => draw.type === 'drawImage').length >= 8),
+  window.__lastDownload || 'sin descarga');
+click($('#exportBtn'));
+await sleep(80);
+click($('#exportProjectBtn'));
+await sleep(500);
+const exportedProjectText = await new Promise((resolve) => {
+  const reader = new window.FileReader();
+  reader.onload = () => resolve(String(reader.result || ''));
+  reader.onerror = () => resolve('');
+  reader.readAsText(window.__lastExportBlob);
+});
+let exportedProject = null;
+try { exportedProject = JSON.parse(exportedProjectText); } catch { /* el check informa */ }
+check('rig UI: exportar proyecto conserva format/version e incluye el rig',
+  exportedProject?.format === 'lig-animation-project' && exportedProject?.version === 1
+    && exportedProject?.clips?.some((clip) => clip.rig?.points?.length === 4),
+  String(window.__lastDownload || 'sin JSON'));
+
+await sleep(450);
+const rigStorage = JSON.parse(window.localStorage.getItem('lig-projects-v1') || '{}');
+const storedRigProject = (rigStorage.projects || []).find((project) => project.name === 'Rig UI');
+const storedRigClip = storedRigProject?.clips?.find((clip) => clip.type === 'animation');
+check('rig UI: persistencia conserva la clave y no guarda associations huérfanas/duplicadas',
+  Boolean(storedRigClip?.rig) && storedRigClip.rig.points.length === 4 && storedRigClip.rig.poses.length > 0
+    && new Set(storedRigClip.rig.layers.map((layer) => layer.layerId)).size === storedRigClip.rig.layers.length
+    && storedRigClip.rig.layers.every((binding) => storedRigClip.sublayers.some((layer) => layer.id === binding.layerId)),
+  storedRigClip?.rig ? `${storedRigClip.rig.points.length} puntos/${storedRigClip.rig.poses.length} poses` : 'sin rig');
+
+// FK real sobre el lienzo: la articulación mueve su rama, no la hermana.
+changeValue($('#rigLayerMode'), 'rigid');
+await sleep(100);
+click($('#rigResetPoseBtn'));
+await sleep(100);
+click($(`[data-primary-point="${rigA}"]`));
+await sleep(80);
+const branchJointId = rigSnapshot().points.find((point) => point.role === 'joint' && near(point.x, 400) && near(point.y, 300))?.id;
+if (branchJointId) click($(`[data-point-id="${branchJointId}"]`));
+await sleep(80);
+const beforeBranchDrag = positionsOf();
+const branchStart = beforeBranchDrag[branchJointId];
+pointer($('#artCanvas'), 'pointerdown', { pointerId: 930, pointerType: 'mouse', clientX: branchStart.x, clientY: branchStart.y });
+pointer($('#artCanvas'), 'pointermove', { pointerId: 930, pointerType: 'mouse', clientX: beforeBranchDrag[rigA].x, clientY: beforeBranchDrag[rigA].y + 100 });
+pointer($('#artCanvas'), 'pointerup', { pointerId: 930, pointerType: 'mouse', clientX: beforeBranchDrag[rigA].x, clientY: beforeBranchDrag[rigA].y + 100 });
+await sleep(160);
+{
+  const after = positionsOf();
+  const branchLength = Math.hypot(after[branchJointId].x - after[rigA].x, after[branchJointId].y - after[rigA].y);
+  check('rig UI: articular en el lienzo mueve su descendencia y conserva a la hermana',
+    near(after[rigA].x, beforeBranchDrag[rigA].x) && near(after[rigA].y, beforeBranchDrag[rigA].y)
+      && near(after[rigC].x, beforeBranchDrag[rigC].x) && near(after[rigC].y, beforeBranchDrag[rigC].y)
+      && !near(after[rigB].x, beforeBranchDrag[rigB].x, 0.01) && near(branchLength, 100, 0.01),
+    JSON.stringify({ joint: after[branchJointId], sibling: after[rigC], branchLength }));
+}
+{
+  const canvasesBeforeBranchExport = new Set(window.__canvases);
+  window.__lastDownload = '';
+  click($('#exportBtn'));
+  await sleep(80);
+  click($('#exportPngBtn'));
+  await sleep(80);
+  click($('#saveAsFileBtn'));
+  await sleep(800);
+  const rigidExportDraws = [...window.__canvases].filter((canvas) => !canvasesBeforeBranchExport.has(canvas))
+    .flatMap((canvas) => canvas.__draws || [])
+    .filter((draw) => draw.type === 'drawImage' && draw.source && draw.source.isConnected === false);
+  check('rig UI: Exportar PNG también rasteriza las ramas rígidas independientes',
+    String(window.__lastDownload || '').endsWith('.png') && rigidExportDraws.length >= 4,
+    `${window.__lastDownload || 'sin descarga'} · ${rigidExportDraws.length} regiones`);
+}
+
+// Migrar un bind legacy creado después del rig y reabrir dos veces (idempotencia).
+click($('#pointRigClose'));
+await sleep(70);
+click($('#bonesFab'));
+await sleep(70);
+click($('#boneAddRootBtn'));
+await sleep(80);
+{
+  const rows = $$('#bonesLayersList .bones-layer-row');
+  if (rows[1]) click(rows[1]);
+}
+await sleep(420);
+click($('#openPointRigBtn'));
+await sleep(140);
+{
+  const snapshot = rigSnapshot();
+  check('rig UI: un bind legacy nuevo se adapta a inicio/fin sin duplicar capas',
+    snapshot.points.length === 6 && snapshot.connections.length === 4 && snapshot.layers.length === 2
+      && snapshot.layers[1].binding.pointIds.length === 6 && Boolean(snapshot.layers[1].legacyBoneId),
+    `${snapshot.points.length} puntos · ${snapshot.layers[1].binding.pointIds.length} associations`);
+}
+click($('#pointRigClose'));
+await sleep(60);
+click($('#bonesFab'));
+await sleep(60);
+click($('#openPointRigBtn'));
+await sleep(120);
+check('rig UI: cerrar y reabrir no duplica la migración legacy',
+  rigSnapshot().points.length === 6 && rigSnapshot().connections.length === 4
+    && rigSnapshot().layers[1].binding.pointIds.length === 6 && rigSnapshot().layers.length === 2);
+
+// Duplicar conserva la pose mediante associations compartidas, no otro bind 1:1.
+click($('#pointRigClose'));
+await sleep(60);
+click($('#sublayersBtn'));
+await sleep(90);
+const duplicatedSourceId = rigSnapshot().layers[1].id;
+click($(`[data-sublayer-action="duplicate"][data-sublayer-id="${duplicatedSourceId}"]`));
+await sleep(300);
+{
+  const snapshot = rigSnapshot();
+  const duplicate = snapshot.layers.find((layer) => layer.id !== duplicatedSourceId && layer.name.includes('copia'));
+  check('rig UI: duplicar comparte los puntos sin duplicar huesos ni bind legacy',
+    snapshot.layers.length === 3 && snapshot.points.length === 6 && Boolean(duplicate)
+      && duplicate.binding.pointIds.length === 6 && duplicate.legacyBoneId === '',
+    duplicate ? `${duplicate.name}/${duplicate.binding.pointIds.length} puntos` : 'sin copia');
+  if (duplicate) click($(`[data-sublayer-action="delete"][data-sublayer-id="${duplicate.id}"]`));
+  await sleep(300);
+  check('rig UI: borrar la copia limpia solo su asociación y conserva el rig original',
+    rigSnapshot().layers.length === 2 && rigSnapshot().points.length === 6
+      && !rigSnapshot().layers.some((layer) => layer.id === duplicate?.id)
+      && rigSnapshot().layers.find((layer) => layer.id === duplicatedSourceId).binding.pointIds.length === 6);
 }
 
 check('sin errores de ejecución en consola', errors.length === 0, errors.slice(0, 3).join(' | '));
